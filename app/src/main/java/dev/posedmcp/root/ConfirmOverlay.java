@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -24,6 +25,12 @@ import androidx.appcompat.view.ContextThemeWrapper;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.card.MaterialCardView;
 import com.google.android.material.color.MaterialColors;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import dev.posedmcp.Logx;
 import dev.posedmcp.R;
@@ -44,89 +51,115 @@ import dev.posedmcp.R;
  * one wrapper.
  */
 final class ConfirmOverlay {
+    private static final long FOCUS_TIMEOUT_MS = 1_500;
 
     private ConfirmOverlay() {
     }
 
-    /** Handle to a window that is currently on screen. */
-    static final class Session {
+    private static final class Session {
         private final WindowManager wm;
-        private final View root;
         private final Handler main = new Handler(Looper.getMainLooper());
-        private Runnable tick;
-        private boolean dismissed;
+        private final CountDownLatch ready = new CountDownLatch(1);
+        private final CompletableFuture<ConfirmationGate.Decision> answer = new CompletableFuture<>();
+        private final Runnable verifyFocus = this::verifyFocus;
+        private View root;
 
-        Session(WindowManager wm, View root) {
+        Session(WindowManager wm) {
             this.wm = wm;
+        }
+
+        void attach(View root, WindowManager.LayoutParams params) {
             this.root = root;
+            root.getViewTreeObserver().addOnWindowFocusChangeListener(this::onFocusChanged);
+            wm.addView(root, params);
+            if (root.hasWindowFocus()) onFocusChanged(true);
         }
 
-        /** Safe to call from any thread; the window itself is only touched on the main one. */
-        void dismiss() {
-            main.post(() -> dismissOnMain());
-        }
-
-        private void dismissOnMain() {
-            if (dismissed) {
-                return;
+        private void onFocusChanged(boolean focused) {
+            if (root == null || answer.isDone()) return;
+            main.removeCallbacks(verifyFocus);
+            if (focused && root.getWindowVisibility() == View.VISIBLE) {
+                ready.countDown();
+            } else {
+                main.postDelayed(verifyFocus, FOCUS_TIMEOUT_MS);
             }
-            dismissed = true;
+        }
+
+        private void verifyFocus() {
+            if (root != null && root.hasWindowFocus() && root.getWindowVisibility() == View.VISIBLE) {
+                ready.countDown();
+            } else if (root != null) {
+                unavailable("confirmation overlay lost window focus");
+            }
+        }
+
+        void unavailable(String reason) {
+            if (answer.isDone()) return;
+            Logx.w(reason);
+            finish(null);
+        }
+
+        void finish(ConfirmationGate.Decision result) {
+            dismiss();
+            answer.complete(result);
+            ready.countDown();
+        }
+
+        void dismiss() {
             main.removeCallbacksAndMessages(null);
+            View current = root;
+            root = null;
+            if (current == null) return;
             try {
-                wm.removeViewImmediate(root);
-            } catch (Throwable t) {
+                wm.removeViewImmediate(current);
+            } catch (IllegalArgumentException ignored) {
+                // addView may have failed before WindowManager registered it.
+            } catch (RuntimeException t) {
                 Logx.w("overlay remove failed: " + t);
             }
         }
     }
 
-    interface OnDecision {
-        void onDecision(boolean approved, String note);
-    }
-
-    /**
-     * Shows the confirmation window and reports whether it made it onto the screen.
-     *
-     * <p>Tool calls arrive on a worker thread, and a View cannot be constructed or
-     * attached there, so the whole build runs on the main looper. The caller is
-     * about to block waiting for the user anyway, so waiting briefly for the
-     * window to appear costs nothing and lets it fall back to a notification if
-     * the window is refused.
-     */
-    static boolean show(Context ctx, ConfirmationGate.Request req, OnDecision onDecision) {
+    /** Waits for an interactive overlay. A null result allows notification confirmation. */
+    static ConfirmationGate.Decision ask(Context ctx, ConfirmationGate.Request req, long deadline) {
         WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-        if (wm == null) {
-            return false;
-        }
-        Handler main = new Handler(Looper.getMainLooper());
-        java.util.concurrent.CountDownLatch attached =
-                new java.util.concurrent.CountDownLatch(1);
-        boolean[] success = {false};
-
-        main.post(() -> {
+        if (wm == null) return null;
+        Session session = new Session(wm);
+        session.main.post(() -> {
+            if (session.answer.isDone()) return;
             try {
-                success[0] = buildAndAttach(ctx, wm, req, onDecision, main);
-            } catch (Throwable t) {
+                buildAndAttach(ctx, req, deadline, session);
+            } catch (RuntimeException t) {
                 Logx.e("could not attach confirmation overlay", t);
-            } finally {
-                attached.countDown();
+                session.unavailable("confirmation overlay unavailable");
             }
         });
 
         try {
-            if (!attached.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
-                Logx.w("confirmation overlay did not appear within 5s");
-                return false;
+            // WindowManager accepts addView even when the foreground window suppresses overlays.
+            long remaining = Math.max(0L, deadline - SystemClock.elapsedRealtime());
+            if (!session.ready.await(Math.min(FOCUS_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)) {
+                Logx.w("confirmation overlay did not gain window focus");
+                return null;
             }
+            return session.answer.get(Math.max(0L, deadline - SystemClock.elapsedRealtime()),
+                    TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            return ConfirmationGate.expired(req);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+            return new ConfirmationGate.Decision(false, "confirmation interrupted");
+        } catch (ExecutionException e) {
+            Logx.w("could not collect the overlay decision: " + e);
+            return null;
+        } finally {
+            session.answer.cancel(false);
+            session.main.post(session::dismiss);
         }
-        return success[0];
     }
 
-    private static boolean buildAndAttach(Context ctx, WindowManager wm,
-            ConfirmationGate.Request req, OnDecision onDecision, Handler main) {
+    private static void buildAndAttach(Context ctx, ConfirmationGate.Request req, long deadline,
+            Session session) {
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
         int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
 
@@ -229,53 +262,29 @@ final class ConfirmOverlay {
                 PixelFormat.TRANSLUCENT);
         wlp.gravity = Gravity.CENTER;
 
-        Session session = new Session(wm, card);
-        final long deadline = System.currentTimeMillis() + req.timeoutMs;
-        final boolean[] answered = {false};
-
-        session.tick = new Runnable() {
+        Runnable tick = new Runnable() {
             @Override
             public void run() {
-                if (answered[0]) {
-                    return;
-                }
-                long left = deadline - System.currentTimeMillis();
+                if (session.answer.isDone()) return;
+                long left = deadline - SystemClock.elapsedRealtime();
                 if (left <= 0) {
-                    answered[0] = true;
-                    session.dismiss();
-                    onDecision.onDecision(false, "no answer within " + (req.timeoutMs / 1000) + "s");
+                    session.finish(ConfirmationGate.expired(req));
                     return;
                 }
                 countdown.setText(themed.getString(R.string.overlay_countdown, (left + 999) / 1000));
-                main.postDelayed(this, 500L);
+                session.main.postDelayed(this, 500L);
             }
         };
 
-        deny.setOnClickListener(v -> {
-            if (answered[0]) {
-                return;
-            }
-            answered[0] = true;
-            session.dismissOnMain();
-            onDecision.onDecision(false, "denied by the user");
-        });
+        deny.setOnClickListener(v -> session.finish(new ConfirmationGate.Decision(false, "denied by the user")));
         approve.setOnClickListener(v -> {
-            if (answered[0]) {
-                return;
-            }
-            answered[0] = true;
-            session.dismissOnMain();
-            onDecision.onDecision(true, "approved by the user");
+            if (deadline <= SystemClock.elapsedRealtime()) session.finish(ConfirmationGate.expired(req));
+            else session.finish(new ConfirmationGate.Decision(true, "approved by the user"));
         });
 
-        try {
-            wm.addView(card, wlp);
-        } catch (Throwable t) {
-            Logx.e("could not attach confirmation overlay", t);
-            return false;
-        }
-        main.post(session.tick);
-        return true;
+        if (session.answer.isDone()) return;
+        session.attach(card, wlp);
+        session.main.post(tick);
     }
 
     private static TextView title(Context themed, String text) {
