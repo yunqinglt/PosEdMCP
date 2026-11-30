@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="file_level_blue">Blue · PosEdMCP private files</string>
+    <string name="file_level_yellow">Yellow · Application permissions</string>
+    <string name="file_level_red">Red · Root permissions</string>
+    <string name="file_approval_title">File access: %1$s</string>
+    <string name="file_approval_details">File and operation</string>
+    <string name="file_requested_path">Requested path: %1$s</string>
+    <string name="file_read_range">Read up to %2$d bytes at offset %1$d</string>
+    <string name="file_modify_range">Replace byte range [%1$d, %2$d)</string>
+    <string name="file_payload">Payload: %1$d bytes\nSHA-256: %2$s</string>
+    <string name="file_app_failed">Application access failed: %1$s</string>
+</resources>

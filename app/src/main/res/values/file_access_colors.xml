@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="file_level_blue">#1B4E91</color>
+    <color name="file_level_yellow">#795500</color>
+    <color name="file_level_red">#A1262C</color>
+</resources>

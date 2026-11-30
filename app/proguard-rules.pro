@@ -17,3 +17,6 @@
 
 # Plugin DEX entry points are resolved reflectively by name.
 -keep class dev.posedmcp.plugin.** { *; }
+
+# The fixed root file worker is launched by app_process, not an Android component.
+-keep class dev.posedmcp.files.RootFileWorker { public static void main(java.lang.String[]); }

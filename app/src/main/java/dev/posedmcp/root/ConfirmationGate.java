@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
 import dev.posedmcp.Logx;
+import dev.posedmcp.R;
 import dev.posedmcp.state.Prefs;
 
 /**
@@ -60,6 +61,25 @@ public final class ConfirmationGate {
         PLUGIN,
         /** An application asking to use the device bridge. Always confirmed. */
         PEER,
+        FILE_PRIVATE, FILE_PUBLIC, FILE_ROOT;
+
+        int fileLabel() {
+            switch (this) {
+                case FILE_PRIVATE: return R.string.file_level_blue;
+                case FILE_PUBLIC: return R.string.file_level_yellow;
+                case FILE_ROOT: return R.string.file_level_red;
+                default: return 0;
+            }
+        }
+
+        int fileColor() {
+            switch (this) {
+                case FILE_PRIVATE: return R.color.file_level_blue;
+                case FILE_PUBLIC: return R.color.file_level_yellow;
+                case FILE_ROOT: return R.color.file_level_red;
+                default: return 0;
+            }
+        }
     }
 
     public static final class Request {
@@ -83,6 +103,7 @@ public final class ConfirmationGate {
         String approveLabel() {
             switch (kind) {
                 case SHELL:
+                case FILE_ROOT:
                     return "Run as root";
                 case PEER:
                     return "Allow";
@@ -135,6 +156,9 @@ public final class ConfirmationGate {
         switch (kind) {
             case SHELL:
             case PEER:
+            case FILE_PRIVATE:
+            case FILE_PUBLIC:
+            case FILE_ROOT:
                 // Deciding who may talk to the bridge is a trust decision; it is
                 // not something a setting should be able to wave through.
                 return true;
@@ -263,6 +287,11 @@ public final class ConfirmationGate {
                 .setCategory(Notification.CATEGORY_ALARM)
                 .addAction(new Notification.Action.Builder(null, "Deny", action(ctx, id, false)).build())
                 .addAction(new Notification.Action.Builder(null, "Approve", action(ctx, id, true)).build());
+        if (req.kind.fileLabel() != 0) {
+            builder.setColor(ctx.getColor(req.kind.fileColor()))
+                    .setContentTitle(ctx.getString(req.kind.fileLabel()) + " · " + req.title)
+                    .setVisibility(Notification.VISIBILITY_PRIVATE);
+        }
 
         Notification notification = builder.build();
         nm.notify(NOTIFICATION_ID_BASE + (int) (id % 1000), notification);

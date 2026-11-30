@@ -41,6 +41,7 @@ DEX、Lua 等能力不因此失效；不要把辅助应用缺失当成整个服�
 
 ## 需要执行确认的工具（按各自策略处理）
 
+- `file_system` — 对普通文件执行 create、read、write、modify。提供绝对路径和理由；modify 使用从 0 开始的左闭右开字节区间。先用应用权限，明确权限不足时另行确认 root。检查 `attempts` 中的原始错误；拒绝或可能已部分写入时不要自动重试。见[文件系统工具](FILE_SYSTEM.md)。删除仍走 shell。
 - `root_shell_exec` — **以 uid 0 执行 shell 命令。永远弹窗，不可关闭。**
 - `screen_capture` — 截图。`mode=system` 走模块特权（弹"截屏"确认）；`mode=root` 走
   `screencap`（弹 root 确认）；`mode=auto` 依次尝试无障碍 → system → root。

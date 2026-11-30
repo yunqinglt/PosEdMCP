@@ -636,6 +636,8 @@ public final class ToolRegistry {
                 })
                 .build());
 
+        add(dev.posedmcp.files.FileSystemTool.register(context, this::requireConfirmation));
+
         // Root shell
         add(McpTool.of("shell_exec")
                 .title("Run a shell command with available privileges")
@@ -2134,6 +2136,7 @@ public final class ToolRegistry {
         JSONObject o = new JSONObject();
         try {
             o.put("root_shell_exec", "always prompts");
+            o.put("file_system", "always prompts; a root retry requires separate approval");
             o.put("screen_capture", prefs.confirmScreen() ? "prompts" : "not prompted");
             o.put("ui_dump", "always prompts (runs a shell command)");
             o.put("input_inject", prefs.confirmInput() ? "prompts" : "not prompted (system mode)");
