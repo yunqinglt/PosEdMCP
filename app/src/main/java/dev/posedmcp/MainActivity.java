@@ -1002,7 +1002,7 @@ public class MainActivity extends AppCompatActivity {
         StringBuilder sb = new StringBuilder();
         for (McpTool tool : tools) {
             String kind = tool.readOnly ? getString(R.string.tools_read_only)
-                    : getString("root_shell_exec".equals(tool.name)
+                    : getString(("root_shell_exec".equals(tool.name) || "file_system".equals(tool.name))
                             ? R.string.tools_always_prompts : R.string.tools_prompts);
             sb.append(pad(tool.name, 20)).append(kind).append('\n');
         }

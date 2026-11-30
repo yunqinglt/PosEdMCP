@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import dev.posedmcp.Logx;
 import dev.posedmcp.a11y.AccessibilityBridge;
+import dev.posedmcp.a11y.TouchGesture;
 import dev.posedmcp.dex.ApkInfo;
 import dev.posedmcp.dex.DexClient;
 import dev.posedmcp.deploy.DeployClient;
@@ -108,6 +109,9 @@ public final class ToolRegistry {
      * frames down a lambda that already takes four arguments.
      */
     private static final ThreadLocal<String> CURRENT_TOOL = new ThreadLocal<>();
+    private static final ThreadLocal<String> SESSION_REQUESTER = new ThreadLocal<>();
+    private static final java.util.concurrent.locks.ReentrantLock INPUT_LOCK =
+            new java.util.concurrent.locks.ReentrantLock(true);
 
     /** Called by the dispatcher around each tool call, on the worker thread. */
     public static void enterTool(String name) {
@@ -116,6 +120,12 @@ public final class ToolRegistry {
 
     public static void exitTool() {
         CURRENT_TOOL.remove();
+        SESSION_REQUESTER.remove();
+    }
+
+    static void enterSessionTool(String name, String requester) {
+        enterTool(name);
+        SESSION_REQUESTER.set(requester);
     }
 
     public ToolRegistry(Context context, Prefs prefs, Capabilities capabilities, BridgeServer bridge,
@@ -135,7 +145,8 @@ public final class ToolRegistry {
     }
 
     private static String requester() {
-        return REQUESTER.get();
+        String session = SESSION_REQUESTER.get();
+        return session == null ? REQUESTER.get() : session;
     }
 
     public McpTool get(String name) {
@@ -636,6 +647,8 @@ public final class ToolRegistry {
                 })
                 .build());
 
+        add(dev.posedmcp.files.FileSystemTool.register(context, this::requireConfirmation));
+
         // Root shell
         add(McpTool.of("root_shell_exec")
                 .title("Run a root shell command")
@@ -702,96 +715,7 @@ public final class ToolRegistry {
                         "quality", McpTool.integer("JPEG quality 1-100, default 80"),
                         "reason", McpTool.string("Why you need to see the screen. Shown to the user.")),
                         "reason")
-                .handler(args -> {
-                    String mode = normalizeMode(args.optString("mode", Capabilities.MODE_AUTO));
-                    String reason = require(args, "reason");
-                    String format = args.optString("format", "png");
-                    int maxDim = args.optInt("max_dimension", 1024);
-                    int quality = Math.max(1, Math.min(args.optInt("quality", 80), 100));
-
-                    // Route preference: accessibility, then system_server, then the
-                    // shell. Accessibility is first because it needs no root and is
-                    // the only one of the three Android 16 still offers.
-                    boolean allowFallback = !Capabilities.MODE_A11Y.equals(mode)
-                            && !Capabilities.MODE_SYSTEM.equals(mode)
-                            && !Capabilities.MODE_ROOT.equals(mode);
-                    boolean tryA11y = Capabilities.MODE_A11Y.equals(mode)
-                            || (allowFallback && Capabilities.accessibilityOnline());
-                    boolean trySystem = !tryA11y && (Capabilities.MODE_SYSTEM.equals(mode)
-                            || (allowFallback && capabilities.systemScreenshotUsable()));
-
-                    android.graphics.Bitmap shot = null;
-                    byte[] raw = null;
-                    String route = null;
-
-                    if (tryA11y) {
-                        requireConfirmation(ConfirmationGate.Kind.SCREEN,
-                                "Capture the screen contents",
-                                "Take a screenshot through the accessibility service and hand it to "
-                                        + requester() + ".", reason);
-                        try {
-                            shot = Capabilities.accessibilityScreenshot();
-                            route = Capabilities.MODE_A11Y;
-                        } catch (IOException e) {
-                            if (!allowFallback) {
-                                throw new McpTool.ToolError("the accessibility route failed: "
-                                        + e.getMessage());
-                            }
-                            Logx.w("accessibility screenshot failed, falling back: " + e.getMessage());
-                        }
-                    }
-
-                    if (shot == null && raw == null && trySystem) {
-                        requireSystemBridge("screen_capture");
-                        requireConfirmation(ConfirmationGate.Kind.SCREEN,
-                                "Capture the screen contents",
-                                "Take a screenshot of the current screen and hand it to "
-                                        + requester() + ".", reason);
-                        try {
-                            raw = capabilities.systemScreenshot();
-                            route = Capabilities.MODE_SYSTEM;
-                        } catch (Exception e) {
-                            capabilities.markSystemScreenshotBroken(String.valueOf(e.getMessage()));
-                            if (!allowFallback) {
-                                throw new McpTool.ToolError("the system screenshot route failed: "
-                                        + e.getMessage() + ". Use mode=root, or mode=auto to"
-                                        + " fall back automatically.");
-                            }
-                        }
-                    }
-
-                    if (shot == null && raw == null) {
-                        route = Capabilities.MODE_ROOT;
-                        requireConfirmation(ConfirmationGate.Kind.SHELL, "Root shell command",
-                                "screencap -p", reason);
-                        try {
-                            raw = RootShell.execBinary("screencap -p", 30_000L);
-                        } catch (IOException e) {
-                            throw new McpTool.ToolError("screencap failed: " + e.getMessage());
-                        }
-                    }
-
-                    Capabilities.Encoded image = shot != null
-                            ? Capabilities.encodeImage(shot, format, maxDim, quality)
-                            : Capabilities.encodeImage(raw, format, maxDim, quality);
-
-                    JSONObject out = new JSONObject();
-                    out.put("route", route);
-                    out.put("mimeType", image.mimeType);
-                    out.put("width", image.width);
-                    out.put("height", image.height);
-                    out.put("bytes", image.bytes);
-                    // The image travels as an image content block. The caption is
-                    // what a client that cannot show images still has to work
-                    // with, and it carries the one thing a model that can see the
-                    // picture would otherwise get wrong: its scale.
-                    return McpTool.image(image.base64, image.mimeType,
-                            "Screenshot of the current screen, " + image.width + "x" + image.height
-                                    + " pixels, via the " + route + " route. ui_dump and"
-                                    + " input_inject use the screen's own pixel coordinates, which"
-                                    + " are not necessarily these.",
-                            out);
-                })
+                .handler(args -> observeScreen(args, () -> {}))
                 .build());
 
         add(McpTool.of("ui_dump")
@@ -902,61 +826,7 @@ public final class ToolRegistry {
                                 "auto", "a11y", "system", "root"),
                         "reason", McpTool.string("Why this input is needed. Shown to the user.")),
                         "action", "reason")
-                .handler(args -> {
-                    String action = require(args, "action");
-                    String reason = require(args, "reason");
-                    String mode = normalizeMode(args.optString("mode", Capabilities.MODE_AUTO));
-
-                    boolean allowFallback = !Capabilities.MODE_A11Y.equals(mode)
-                            && !Capabilities.MODE_SYSTEM.equals(mode)
-                            && !Capabilities.MODE_ROOT.equals(mode);
-                    boolean tryA11y = Capabilities.MODE_A11Y.equals(mode)
-                            || (allowFallback && Capabilities.accessibilityOnline());
-
-                    if (tryA11y) {
-                        try {
-                            return McpTool.json(accessibilityInput(action, args, reason));
-                        } catch (McpTool.ToolError e) {
-                            throw e;
-                        } catch (IOException e) {
-                            if (!allowFallback) {
-                                throw new McpTool.ToolError(e.getMessage());
-                            }
-                            // Some keys have no accessibility equivalent, so this
-                            // is a normal outcome rather than a failure.
-                            Logx.w("accessibility input unavailable, falling back: " + e.getMessage());
-                        }
-                    }
-
-                    JSONObject payload = new JSONObject(args.toString());
-                    payload.remove("reason");
-                    payload.remove("mode");
-
-                    boolean trySystem = !Capabilities.MODE_ROOT.equals(mode)
-                            && (Capabilities.MODE_SYSTEM.equals(mode) || capabilities.systemOnline());
-                    if (trySystem) {
-                        requireSystemBridge("input_inject");
-                        requireConfirmation(ConfirmationGate.Kind.INPUT, "Inject input into the device",
-                                "Send " + action + " " + describeInputTarget(action, args) + " to "
-                                        + "the foreground app as " + requester() + ".", reason);
-                        JSONObject out = capabilities.systemInput(payload);
-                        out.put("route", Capabilities.MODE_SYSTEM);
-                        return McpTool.json(out);
-                    }
-
-                    String command = buildInputCommand(action, args);
-                    requireConfirmation(ConfirmationGate.Kind.SHELL, "Root shell command",
-                            command, reason);
-                    RootShell.Result result = capabilities.confirmedShell(command, 20_000L);
-                    JSONObject out = new JSONObject();
-                    out.put("route", Capabilities.MODE_ROOT);
-                    out.put("command", command);
-                    out.put("exitCode", result.exitCode);
-                    if (!result.stderr.isEmpty()) {
-                        out.put("stderr", result.stderr);
-                    }
-                    return McpTool.json(out);
-                })
+                .handler(args -> injectInput(args, () -> {}, () -> false))
                 .build());
 
         // =================================================================
@@ -1929,6 +1799,181 @@ public final class ToolRegistry {
                         + " more characters)";
     }
 
+    JSONObject observeScreen(JSONObject args, Runnable check) throws Exception {
+        check.run();
+        String mode = normalizeMode(args.optString("mode", Capabilities.MODE_AUTO));
+        String reason = require(args, "reason");
+        String format = args.optString("format", "png");
+        int maxDim = args.optInt("max_dimension", 1024);
+        int quality = Math.max(1, Math.min(args.optInt("quality", 80), 100));
+
+        // Route preference: accessibility, then system_server, then the
+        // shell. Accessibility is first because it needs no root and is
+        // the only one of the three Android 16 still offers.
+        boolean allowFallback = !Capabilities.MODE_A11Y.equals(mode)
+                && !Capabilities.MODE_SYSTEM.equals(mode)
+                && !Capabilities.MODE_ROOT.equals(mode);
+        boolean tryA11y = Capabilities.MODE_A11Y.equals(mode)
+                || (allowFallback && Capabilities.accessibilityOnline());
+        boolean trySystem = !tryA11y && (Capabilities.MODE_SYSTEM.equals(mode)
+                || (allowFallback && capabilities.systemScreenshotUsable()));
+
+        android.graphics.Bitmap shot = null;
+        byte[] raw = null;
+        String route = null;
+
+        if (tryA11y) {
+            requireConfirmation(ConfirmationGate.Kind.SCREEN,
+                    "Capture the screen contents",
+                    "Take a screenshot through the accessibility service and hand it to "
+                            + requester() + ".", reason);
+            check.run();
+            try {
+                shot = Capabilities.accessibilityScreenshot();
+                route = Capabilities.MODE_A11Y;
+            } catch (IOException e) {
+                if (!allowFallback) {
+                    throw new McpTool.ToolError("the accessibility route failed: "
+                            + e.getMessage());
+                }
+                Logx.w("accessibility screenshot failed, falling back: " + e.getMessage());
+            }
+        }
+
+        if (shot == null && raw == null && trySystem) {
+            requireSystemBridge("screen_capture");
+            requireConfirmation(ConfirmationGate.Kind.SCREEN,
+                    "Capture the screen contents",
+                    "Take a screenshot of the current screen and hand it to "
+                            + requester() + ".", reason);
+            check.run();
+            try {
+                raw = capabilities.systemScreenshot();
+                route = Capabilities.MODE_SYSTEM;
+            } catch (Exception e) {
+                capabilities.markSystemScreenshotBroken(String.valueOf(e.getMessage()));
+                if (!allowFallback) {
+                    throw new McpTool.ToolError("the system screenshot route failed: "
+                            + e.getMessage() + ". Use mode=root, or mode=auto to"
+                            + " fall back automatically.");
+                }
+            }
+        }
+
+        if (shot == null && raw == null) {
+            route = Capabilities.MODE_ROOT;
+            requireConfirmation(ConfirmationGate.Kind.SHELL, "Root shell command",
+                    "screencap -p", reason);
+            check.run();
+            try {
+                raw = RootShell.execBinary("screencap -p", 30_000L);
+            } catch (IOException e) {
+                throw new McpTool.ToolError("screencap failed: " + e.getMessage());
+            }
+        }
+
+        Capabilities.Encoded image = shot != null
+                ? Capabilities.encodeImage(shot, format, maxDim, quality)
+                : Capabilities.encodeImage(raw, format, maxDim, quality);
+
+        JSONObject out = new JSONObject();
+        out.put("route", route);
+        out.put("mimeType", image.mimeType);
+        out.put("width", image.width);
+        out.put("height", image.height);
+        out.put("bytes", image.bytes);
+        // The image travels as an image content block. The caption is
+        // what a client that cannot show images still has to work
+        // with, and it carries the one thing a model that can see the
+        // picture would otherwise get wrong: its scale.
+        return McpTool.image(image.base64, image.mimeType,
+                "Screenshot of the current screen, " + image.width + "x" + image.height
+                        + " pixels, via the " + route + " route. ui_dump and"
+                        + " input_inject use the screen's own pixel coordinates, which"
+                        + " are not necessarily these.",
+                out);
+    }
+
+    JSONObject injectInput(JSONObject args, Runnable check,
+            java.util.function.BooleanSupplier cancelled) throws Exception {
+        INPUT_LOCK.lockInterruptibly();
+        try {
+            check.run();
+            String action = require(args, "action");
+            String reason = require(args, "reason");
+            String mode = normalizeMode(args.optString("mode", Capabilities.MODE_AUTO));
+
+            boolean allowFallback = !Capabilities.MODE_A11Y.equals(mode)
+                    && !Capabilities.MODE_SYSTEM.equals(mode)
+                    && !Capabilities.MODE_ROOT.equals(mode);
+            boolean tryA11y = Capabilities.MODE_A11Y.equals(mode)
+                    || (allowFallback && Capabilities.accessibilityOnline());
+
+            if (tryA11y) {
+                try {
+                    return McpTool.json(accessibilityInput(action, args, reason, check, cancelled));
+                } catch (McpTool.ToolError e) {
+                    throw e;
+                } catch (IOException e) {
+                    if (!allowFallback || e instanceof AccessibilityBridge.GestureExecutionException) {
+                        throw new McpTool.ToolError(e.getMessage());
+                    }
+                    // Some keys have no accessibility equivalent, so this
+                    // is a normal outcome rather than a failure.
+                    Logx.w("accessibility input unavailable, falling back: " + e.getMessage());
+                }
+            }
+
+            JSONObject payload = new JSONObject(args.toString());
+            payload.remove("reason");
+            payload.remove("mode");
+
+            boolean trySystem = !Capabilities.MODE_ROOT.equals(mode)
+                    && (Capabilities.MODE_SYSTEM.equals(mode) || capabilities.systemOnline());
+            if (trySystem) {
+                requireSystemBridge("input_inject");
+                requireConfirmation(ConfirmationGate.Kind.INPUT, "Inject input into the device",
+                        "Send " + action + " " + describeInputTarget(action, args) + " to "
+                                + "the foreground app as " + requester() + ".", reason);
+                check.run();
+                JSONObject out = capabilities.systemInput(payload);
+                out.put("route", Capabilities.MODE_SYSTEM);
+                return McpTool.json(out);
+            }
+
+            String command = buildInputCommand(action, args);
+            requireConfirmation(ConfirmationGate.Kind.SHELL, "Root shell command",
+                    command, reason);
+            check.run();
+            RootShell.Result result = capabilities.confirmedShell(command, 20_000L);
+            JSONObject out = new JSONObject();
+            out.put("route", Capabilities.MODE_ROOT);
+            out.put("command", command);
+            out.put("exitCode", result.exitCode);
+            if (!result.stderr.isEmpty()) {
+                out.put("stderr", result.stderr);
+            }
+            return McpTool.json(out);
+        } finally {
+            INPUT_LOCK.unlock();
+        }
+    }
+
+    void sessionGesture(List<TouchGesture.Segment> segments, String reason, Runnable check,
+            java.util.function.BooleanSupplier cancelled) throws Exception {
+        INPUT_LOCK.lockInterruptibly();
+        try {
+            check.run();
+            requireConfirmation(ConfirmationGate.Kind.INPUT, "Inject input into the device",
+                    "Send a " + segments.size() + "-segment touch to the foreground app as "
+                            + requester() + " (through the accessibility service).", reason);
+            check.run();
+            AccessibilityBridge.gesture(segments, cancelled);
+        } finally {
+            INPUT_LOCK.unlock();
+        }
+    }
+
     private void requireConfirmation(ConfirmationGate.Kind kind, String title, String detail,
             String reason) throws McpTool.ToolError {
         boolean willPrompt = ConfirmationGate.willPrompt(context, kind);
@@ -2105,6 +2150,7 @@ public final class ToolRegistry {
         JSONObject o = new JSONObject();
         try {
             o.put("root_shell_exec", "always prompts");
+            o.put("file_system", "always prompts; a root retry requires separate approval");
             o.put("screen_capture", prefs.confirmScreen() ? "prompts" : "not prompted");
             o.put("ui_dump", "always prompts (runs a shell command)");
             o.put("input_inject", prefs.confirmInput() ? "prompts" : "not prompted (system mode)");
@@ -2508,27 +2554,28 @@ public final class ToolRegistry {
      * on the focused field, which is both cleaner and more reliable than passing
      * a string to a shell command.
      */
-    private JSONObject accessibilityInput(String action, JSONObject args, String reason)
-            throws Exception {
+    private JSONObject accessibilityInput(String action, JSONObject args, String reason,
+            Runnable check, java.util.function.BooleanSupplier cancelled) throws Exception {
         requireConfirmation(ConfirmationGate.Kind.INPUT, "Inject input into the device",
                 "Send " + action + " " + describeInputTarget(action, args) + " to the foreground app"
                         + " as " + requester() + " (through the accessibility service).", reason);
+        check.run();
 
         switch (action) {
             case "tap":
                 AccessibilityBridge.gesture(requireInt(args, "x"), requireInt(args, "y"),
-                        requireInt(args, "x"), requireInt(args, "y"), 60);
+                        requireInt(args, "x"), requireInt(args, "y"), 60, cancelled);
                 break;
             case "long_press": {
                 int x = requireInt(args, "x");
                 int y = requireInt(args, "y");
-                AccessibilityBridge.gesture(x, y, x, y, args.optInt("duration_ms", 800));
+                AccessibilityBridge.gesture(x, y, x, y, args.optInt("duration_ms", 800), cancelled);
                 break;
             }
             case "swipe":
                 AccessibilityBridge.gesture(requireInt(args, "x"), requireInt(args, "y"),
                         requireInt(args, "x2"), requireInt(args, "y2"),
-                        Math.max(1, args.optInt("duration_ms", 300)));
+                        Math.max(1, args.optInt("duration_ms", 300)), cancelled);
                 break;
             case "text":
                 AccessibilityBridge.setText(require(args, "text"));

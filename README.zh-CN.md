@@ -25,13 +25,13 @@ PosEdMCP 直接运行在手机上，应用名称为「奈何桥」。Android 12 
 2. 打开应用，启用**无障碍**，并授予悬浮窗权限以显示确认弹窗。使用运行时工具时，在 LSPosed 或 Vector 中启用模块并选择目标应用。系统框架作用域在设备重启后生效。
 3. 在 MCP 客户端中选择 **Streamable HTTP**，从「状态 → 端点」复制地址和 Bearer 凭据。默认地址为 `http://127.0.0.1:8765/mcp`。
 
-通过 USB 从电脑连接时，运行 `adb forward tcp:8765 tcp:8765`，然后使用相同地址。详见 [MCP 工具说明](docs/MCP_PROMPT.md)和[局域网配置](docs/COMPATIBILITY_AND_LAN.md)。
+通过 USB 从电脑连接时，运行 `adb forward tcp:8765 tcp:8765`，然后使用相同地址。详见 [MCP 工具说明](docs/MCP_PROMPT.md)、[局域网配置](docs/COMPATIBILITY_AND_LAN.md)及[本地会话 Skill](.agents/skills/posedmcp-session/SKILL.md)。
 
 ## 注意事项
 
 - 妥善保管凭据。局域网连接使用明文 HTTP，仅在可信网络开启。
 - Rootless 版支持无障碍操控。root 命令需要 root 权限，通常逐条确认。解放双手模式会临时代为批准特权操作。
-- 如果应用退到后台后端点失去响应，检查无障碍连接与系统电池策略。实验功能和验证范围见[发布说明](docs/RELEASE_1.1.9.md)。
+- 如果应用退到后台后端点失去响应，检查无障碍连接与系统电池策略。兼容性和验证范围见[发布说明](docs/RELEASE_1.1.10.md)。
 
 ## GitHub 标星曲线
 
@@ -44,4 +44,4 @@ PosEdMCP 直接运行在手机上，应用名称为「奈何桥」。Android 12 
 
 ## 许可证
 
-个人项目，暂未指定许可证。
+PosEdMCP 采用 [MIT 许可证](LICENSE)分发。第三方组件沿用各自的许可证。

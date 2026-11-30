@@ -364,7 +364,7 @@ final class SystemOps {
     // Input injection
     // =====================================================================
 
-    JSONObject inject(JSONObject args) throws Exception {
+    JSONObject inject(JSONObject args, java.util.function.BooleanSupplier cancelled) throws Exception {
         String action = args.optString("action", "");
         Object inputManager = inputManager();
         if (inputManager == null) {
@@ -377,7 +377,7 @@ final class SystemOps {
                 int x = args.getInt("x");
                 int y = args.getInt("y");
                 int duration = args.optInt("duration_ms", "long_press".equals(action) ? 800 : 60);
-                gesture(inputManager, new float[]{x, x}, new float[]{y, y}, duration);
+                gesture(inputManager, x, y, x, y, duration, cancelled);
                 return ok(action, x, y, duration);
             }
             case "swipe": {
@@ -386,7 +386,7 @@ final class SystemOps {
                 int x2 = args.getInt("x2");
                 int y2 = args.getInt("y2");
                 int duration = Math.max(1, args.optInt("duration_ms", 300));
-                gesture(inputManager, new float[]{x1, x2}, new float[]{y1, y2}, duration);
+                gesture(inputManager, x1, y1, x2, y2, duration, cancelled);
                 return ok(action, x1, y1, duration);
             }
             case "key": {
@@ -428,36 +428,68 @@ final class SystemOps {
         return out;
     }
 
-    /** Builds a down/move/up sequence, interpolated so the gesture has a plausible path. */
-    private void gesture(Object inputManager, float[] xs, float[] ys, int duration)
-            throws Exception {
-        long start = SystemClock.uptimeMillis();
-        float x1 = xs[0];
-        float y1 = ys[0];
-        float x2 = xs[xs.length - 1];
-        float y2 = ys[ys.length - 1];
-
-        send(inputManager, motion(0, start, start, MotionEvent.ACTION_DOWN, x1, y1, 1f),
-                INJECT_ASYNC);
-
-        int steps = 8;
-        for (int i = 1; i <= steps; i++) {
-            float fraction = i / (float) steps;
-            long when = start + (long) (duration * fraction);
-            send(inputManager, motion(0, start, when, MotionEvent.ACTION_MOVE,
-                    x1 + (x2 - x1) * fraction, y1 + (y2 - y1) * fraction, 1f), INJECT_ASYNC);
+    private void gesture(Object inputManager, float x1, float y1, float x2, float y2, int duration,
+            java.util.function.BooleanSupplier cancelled) throws Exception {
+        if (duration < 1 || duration > 10_000) {
+            throw new IllegalArgumentException("duration_ms must be between 1 and 10000");
         }
-
-        send(inputManager, motion(0, start, start + duration, MotionEvent.ACTION_UP, x2, y2, 0f),
-                INJECT_WAIT_FOR_FINISH);
+        waitForInput(SystemClock.uptimeMillis(), cancelled);
+        long start = SystemClock.uptimeMillis();
+        float x = x1;
+        float y = y1;
+        boolean down = false;
+        try {
+            submitTouch(inputManager, start, MotionEvent.ACTION_DOWN, x, y, 1f, INJECT_ASYNC);
+            down = true;
+            if (x1 != x2 || y1 != y2) {
+                int steps = Math.max(1, duration / 16);
+                for (int i = 1; i < steps; i++) {
+                    waitForInput(start + (long) duration * i / steps, cancelled);
+                    float fraction = (SystemClock.uptimeMillis() - start) / (float) duration;
+                    if (fraction >= 1f) break;
+                    x = x1 + (x2 - x1) * fraction;
+                    y = y1 + (y2 - y1) * fraction;
+                    submitTouch(inputManager, start, MotionEvent.ACTION_MOVE, x, y, 1f, INJECT_ASYNC);
+                    // Skip missed samples after a late wakeup instead of submitting them in a burst.
+                    i = Math.max(i, (int) ((SystemClock.uptimeMillis() - start) * steps / duration));
+                }
+            }
+            waitForInput(start + duration, cancelled);
+            if (x1 != x2 || y1 != y2) {
+                submitTouch(inputManager, start, MotionEvent.ACTION_MOVE, x2, y2, 1f, INJECT_ASYNC);
+            }
+            submitTouch(inputManager, start, MotionEvent.ACTION_UP, x2, y2, 0f, INJECT_WAIT_FOR_FINISH);
+            down = false;
+        } finally {
+            if (down) {
+                try {
+                    submitTouch(inputManager, start, MotionEvent.ACTION_CANCEL, x, y, 0f, INJECT_ASYNC);
+                } catch (Exception e) {
+                    Logx.w("could not cancel system touch: " + e);
+                }
+            }
+        }
     }
 
-    private static MotionEvent motion(int pointerId, long downTime, long when, int action,
-            float x, float y, float pressure) {
-        MotionEvent event = MotionEvent.obtain(downTime, when, action, x, y, pressure, 1f, 0, 1f, 1f,
+    private static void waitForInput(long when, java.util.function.BooleanSupplier cancelled)
+            throws InterruptedException {
+        while (true) {
+            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("system gesture cancelled");
+            }
+            long remaining = when - SystemClock.uptimeMillis();
+            if (remaining <= 0) return;
+            Thread.sleep(Math.min(remaining, 20L));
+        }
+    }
+
+    private void submitTouch(Object manager, long downTime, int action, float x, float y,
+            float pressure, int mode) throws Exception {
+        MotionEvent event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,
+                x, y, pressure, 1f, 0, 1f, 1f,
                 0, 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        return event;
+        send(manager, event, mode);
     }
 
     private void send(Object inputManager, InputEvent event, int mode) throws Exception {

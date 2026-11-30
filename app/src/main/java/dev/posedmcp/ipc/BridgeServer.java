@@ -14,10 +14,15 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 
 import dev.posedmcp.Logx;
 import dev.posedmcp.state.EventStore;
@@ -48,6 +53,7 @@ public final class BridgeServer {
     private final PeerListener peerListener;
 
     private final Map<String, Peer> peers = new ConcurrentHashMap<>();
+    private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
     /**
      * Request ids are unpredictable on purpose. Any local process can reach a
      * loopback port, so a peer that is not really the module could otherwise
@@ -56,7 +62,7 @@ public final class BridgeServer {
     private final java.security.SecureRandom random = new java.security.SecureRandom();
 
     private volatile ServerSocket serverSocket;
-    private volatile Thread acceptThread;
+    private ScheduledExecutorService heartbeat;
     private volatile boolean running;
 
     /**
@@ -101,19 +107,34 @@ public final class BridgeServer {
         if (running) {
             return;
         }
-        ServerSocket ss = new ServerSocket(port, 16, InetAddress.getByName("127.0.0.1"));
-        ss.setReuseAddress(true);
+        ServerSocket ss = new ServerSocket();
+        try {
+            ss.setReuseAddress(true);
+            ss.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16);
+        } catch (IOException e) {
+            ss.close();
+            throw e;
+        }
         serverSocket = ss;
         running = true;
-        Thread t = new Thread(this::acceptLoop, "posedmcp-bridge-accept");
+        heartbeat = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread t = new Thread(task, "posedmcp-bridge-heartbeat");
+            t.setDaemon(true);
+            return t;
+        });
+        heartbeat.scheduleWithFixedDelay(this::checkPeers, 5, 5, TimeUnit.SECONDS);
+        Thread t = new Thread(() -> acceptLoop(ss), "posedmcp-bridge-accept");
         t.setDaemon(true);
-        acceptThread = t;
         t.start();
         Logx.i("bridge listening on 127.0.0.1:" + port);
     }
 
     public synchronized void stop() {
         running = false;
+        if (heartbeat != null) {
+            heartbeat.shutdownNow();
+            heartbeat = null;
+        }
         ServerSocket ss = serverSocket;
         serverSocket = null;
         if (ss != null) {
@@ -126,22 +147,15 @@ public final class BridgeServer {
             p.close();
         }
         peers.clear();
+        for (Socket socket : sockets) close(socket);
+        sockets.clear();
     }
 
     public boolean isRunning() {
         return running;
     }
 
-    /**
-     * A peer that is still connected, or {@code null}.
-     *
-     * <p>Liveness is the socket, not a timestamp. An earlier version expired
-     * peers that had been quiet for 90 seconds, which quietly discarded every
-     * healthy connection: a hooked process only speaks when it has an event, so
-     * an idle peer looks identical to a dead one. The read loop removes a peer
-     * from the map when its socket closes, which is the only signal that
-     * actually means anything.
-     */
+    /** A peer with an open socket and, for protocol 2, a responding heartbeat. */
     public Peer peer(String key) {
         Peer p = peers.get(key);
         if (p == null) {
@@ -268,6 +282,8 @@ public final class BridgeServer {
         for (String key : keys) {
             try {
                 return request(key, op, args, timeoutMs);
+            } catch (UncertainRequestException e) {
+                throw e;
             } catch (IOException e) {
                 last = e;
             }
@@ -285,16 +301,23 @@ public final class BridgeServer {
         return out;
     }
 
-    private void acceptLoop() {
-        while (running) {
+    private void acceptLoop(ServerSocket listener) {
+        while (!listener.isClosed()) {
             Socket socket;
             try {
-                socket = serverSocket.accept();
-            } catch (Throwable t) {
-                if (running) {
+                socket = listener.accept();
+            } catch (IOException t) {
+                if (!listener.isClosed()) {
                     Logx.w("bridge accept failed: " + t);
                 }
-                continue;
+                return;
+            }
+            synchronized (this) {
+                if (serverSocket != listener) {
+                    close(socket);
+                    return;
+                }
+                sockets.add(socket);
             }
             Thread t = new Thread(() -> serve(socket), "posedmcp-bridge-peer");
             t.setDaemon(true);
@@ -306,10 +329,12 @@ public final class BridgeServer {
         Peer peer = null;
         try {
             socket.setTcpNoDelay(true);
+            socket.setKeepAlive(true);
+            socket.setSoTimeout(Wire.HANDSHAKE_TIMEOUT_MS);
             BufferedReader in = Wire.reader(socket);
             Writer out = Wire.writer(socket);
 
-            JSONObject hello = Wire.readJson(in);
+            JSONObject hello = Wire.readJson(in, 4096);
             if (hello == null) {
                 return;
             }
@@ -320,6 +345,7 @@ public final class BridgeServer {
             String role = h.optString("role", "");
             String pkg = h.optString("pkg", "");
             String presented = h.optString("token", "");
+            boolean modern = h.optInt("protocol", 1) >= Wire.BRIDGE_PROTOCOL;
             if (!Wire.ROLE_SYSTEM.equals(role) && !Wire.ROLE_APP.equals(role)) {
                 Wire.writeJson(out, err("unknown role"));
                 return;
@@ -335,6 +361,10 @@ public final class BridgeServer {
             // package it claims. That is asked once per package and remembered.
             boolean handedToken = false;
             if (!token.equals(presented)) {
+                if (modern && Wire.ROLE_APP.equals(role) && trustDecider != null) {
+                    Wire.writeJson(out, new JSONObject().put("hello",
+                            new JSONObject().put("pending", true)));
+                }
                 boolean mayConnect = Wire.ROLE_APP.equals(role)
                         && trustDecider != null
                         && trustDecider.isTrusted(pkg);
@@ -355,22 +385,24 @@ public final class BridgeServer {
                     ? Wire.ROLE_APP + ":" + pkg + ":" + pid
                     : Wire.ROLE_SYSTEM;
 
-            Peer previous = peers.put(key, peer = new Peer(key, role, pkg, out));
-            if (previous != null) {
-                previous.close();
-            }
-
             JSONObject ack = new JSONObject();
             JSONObject inner = new JSONObject();
             inner.put("ok", true);
             inner.put("server", "posedmcp");
-            inner.put("protocol", 1);
+            inner.put("protocol", modern ? Wire.BRIDGE_PROTOCOL : 1);
             if (handedToken) {
                 // So this process does not have to ask the user again.
                 inner.put("token", token);
             }
             ack.put("hello", inner);
             Wire.writeJson(out, ack);
+            socket.setSoTimeout(0);
+
+            synchronized (this) {
+                if (!sockets.contains(socket)) return;
+                Peer previous = peers.put(key, peer = new Peer(key, role, pkg, socket, out, modern));
+                if (previous != null) previous.close();
+            }
 
             events.add(key, "peer.connected", new JSONObject().put("role", role).put("pkg", pkg),
                     System.currentTimeMillis());
@@ -407,10 +439,8 @@ public final class BridgeServer {
                 } catch (Throwable ignored) {
                 }
             }
-            try {
-                socket.close();
-            } catch (Throwable ignored) {
-            }
+            sockets.remove(socket);
+            close(socket);
         }
     }
 
@@ -419,6 +449,10 @@ public final class BridgeServer {
             JSONObject msg = Wire.readJson(in);
             if (msg == null) {
                 return;
+            }
+            if (msg.optBoolean("heartbeat_reply")) {
+                peer.lastHeartbeat = SystemClock.uptimeMillis();
+                continue;
             }
 
             JSONObject reply = msg.optJSONObject("reply");
@@ -467,6 +501,7 @@ public final class BridgeServer {
         if (p == null) {
             throw new IOException("no bridge peer connected for '" + peerKey + "'");
         }
+        long deadline = SystemClock.elapsedRealtime() + Math.max(1L, timeoutMs);
         long id = random.nextLong() & Long.MAX_VALUE;
         CompletableFuture<JSONObject> future = new CompletableFuture<>();
         p.pending.put(id, future);
@@ -476,33 +511,66 @@ public final class BridgeServer {
             req.put("id", id);
             req.put("op", op);
             req.put("args", args == null ? new JSONObject() : args);
+            if (p.modern) req.put("deadline_elapsed_ms", deadline);
         } catch (Throwable t) {
             p.pending.remove(id);
             throw new IOException(t);
         }
         try {
-            p.send(req);
+            p.send(req, future);
         } catch (IOException e) {
             p.pending.remove(id);
             throw e;
         }
 
         try {
-            JSONObject reply = future.get(Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
+            JSONObject reply = future.get(Math.max(0L, deadline - SystemClock.elapsedRealtime()),
+                    TimeUnit.MILLISECONDS);
             if (!reply.optBoolean("ok", false)) {
                 throw new IOException("peer error: " + reply.optString("error", "unknown"));
             }
             JSONObject result = reply.optJSONObject("result");
             return result == null ? new JSONObject() : result;
         } catch (java.util.concurrent.TimeoutException e) {
-            throw new IOException("peer '" + peerKey + "' timed out after " + timeoutMs + "ms");
+            throw new UncertainRequestException("peer '" + peerKey + "' timed out after "
+                    + timeoutMs + "ms during " + op + "; execution outcome is unknown");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException("interrupted waiting for peer '" + peerKey + "'");
+            throw new UncertainRequestException("interrupted waiting for peer '" + peerKey + "'");
         } catch (java.util.concurrent.ExecutionException e) {
-            throw new IOException("peer '" + peerKey + "' failed: " + e.getCause());
+            throw new UncertainRequestException("peer '" + peerKey + "' failed during " + op
+                    + "; execution outcome is unknown: " + e.getCause());
         } finally {
-            p.pending.remove(id);
+            if (p.pending.remove(id, future)) {
+                future.cancel(false);
+                if (p.modern) p.signal("cancel", id);
+            }
+        }
+    }
+
+    private void checkPeers() {
+        long now = SystemClock.uptimeMillis();
+        for (Peer peer : peers.values()) {
+            if (!peer.modern || peer.closed) continue;
+            if (now - peer.lastHeartbeat >= 25_000L) {
+                Logx.w("bridge heartbeat timed out: " + peer.key);
+                peer.close();
+            } else {
+                peer.signal("heartbeat", true);
+            }
+        }
+    }
+
+    private static void close(Socket socket) {
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    public static final class UncertainRequestException extends IOException {
+        UncertainRequestException(String message) {
+            super(message);
         }
     }
 
@@ -524,34 +592,65 @@ public final class BridgeServer {
         public final String role;
         public final String pkg;
 
+        private final Socket socket;
         private final Writer out;
+        private final boolean modern;
+        private final ThreadPoolExecutor writer;
         private final Map<Long, CompletableFuture<JSONObject>> pending = new ConcurrentHashMap<>();
+        private volatile long lastHeartbeat = SystemClock.uptimeMillis();
         private volatile boolean closed;
 
-        Peer(String key, String role, String pkg, Writer out) {
+        Peer(String key, String role, String pkg, Socket socket, Writer out, boolean modern) {
             this.key = key;
             this.role = role;
             this.pkg = pkg;
+            this.socket = socket;
             this.out = out;
+            this.modern = modern;
+            writer = new ThreadPoolExecutor(1, 1, 15, TimeUnit.SECONDS,
+                    new ArrayBlockingQueue<>(64), task -> {
+                        Thread t = new Thread(task, "posedmcp-bridge-write");
+                        t.setDaemon(true);
+                        return t;
+                    });
+            writer.allowCoreThreadTimeOut(true);
         }
 
-        synchronized void send(JSONObject obj) throws IOException {
+        void send(JSONObject obj, CompletableFuture<JSONObject> future) throws IOException {
             if (closed) {
                 throw new IOException("peer closed");
             }
-            Wire.writeJson(out, obj);
+            try {
+                writer.execute(() -> {
+                    if (future == null || !future.isDone()) {
+                        try {
+                            Wire.writeJson(out, obj);
+                        } catch (IOException e) {
+                            close();
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                throw new IOException("bridge write queue is unavailable", e);
+            }
+        }
+
+        void signal(String key, Object value) {
+            try {
+                send(new JSONObject().put(key, value), null);
+            } catch (Exception ignored) {
+                // An expired request still carries its deadline on the wire.
+            }
         }
 
         void close() {
             closed = true;
+            BridgeServer.close(socket);
+            writer.shutdownNow();
             for (CompletableFuture<JSONObject> f : pending.values()) {
                 f.completeExceptionally(new IOException("peer closed"));
             }
             pending.clear();
-            try {
-                out.close();
-            } catch (Throwable ignored) {
-            }
         }
     }
 }

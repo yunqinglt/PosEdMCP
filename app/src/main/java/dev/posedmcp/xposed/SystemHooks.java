@@ -111,7 +111,7 @@ public final class SystemHooks {
             BridgeClient bridge = new BridgeClient(Wire.ROLE_SYSTEM, "", BridgeAuth.bridgePort());
             bridge.registerHandler("status", args -> status());
             bridge.registerHandler("screenshot", args -> screenshot());
-            bridge.registerHandler("input", args -> OPS.inject(args));
+            bridge.registerCancellableHandler("input", OPS::inject);
             bridge.registerHandler("foreground", args -> foreground());
             bridge.registerHandler("ping", args -> new JSONObject().put("pong", true)
                     .put("framework", Framework.describe())

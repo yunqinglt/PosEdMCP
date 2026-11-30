@@ -23,6 +23,7 @@ import dev.posedmcp.a11y.AccessibilityBridge;
 import dev.posedmcp.ipc.BridgeCredentials;
 import dev.posedmcp.ipc.BridgeServer;
 import dev.posedmcp.mcp.McpServer;
+import dev.posedmcp.mcp.SessionServer;
 import dev.posedmcp.mcp.McpTool;
 import dev.posedmcp.mcp.ToolRegistry;
 import dev.posedmcp.root.AuditNotifier;
@@ -92,6 +93,7 @@ public final class McpService extends Service {
     private EventStore events;
     private HookRecordStore hookRecords;
     private BridgeServer bridge;
+    private SessionServer session;
     private McpServer mcp;
     private ToolRegistry tools;
     private Capabilities capabilities;
@@ -263,6 +265,8 @@ public final class McpService extends Service {
                     ProbeStore.instance());
             mcp = new McpServer(this, prefs, tools, events);
             mcp.start();
+            session = new SessionServer(this, prefs, tools);
+            session.start();
 
             started.set(true);
             // Runs 'su -c id' once, now, so no agent-triggered call can reach
@@ -275,6 +279,7 @@ public final class McpService extends Service {
             Logx.i("service started: MCP on " + prefs.mcpPort() + ", bridge on " + prefs.bridgePort());
         } catch (Throwable t) {
             Logx.e("failed to start servers", t);
+            shutdown();
         }
         updateNotification();
     }
@@ -282,6 +287,10 @@ public final class McpService extends Service {
     private synchronized void shutdown() {
         started.set(false);
         handler.removeCallbacks(handoffTicker);
+        if (session != null) {
+            session.close();
+            session = null;
+        }
         try {
             if (mcp != null) {
                 mcp.stop();

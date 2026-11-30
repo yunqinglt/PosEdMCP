@@ -3,7 +3,9 @@ package dev.posedmcp.root;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.PixelFormat;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -159,8 +161,22 @@ final class ConfirmOverlay {
                     topMargin(themed, 4));
         }
 
-        content.addView(sectionLabel(themed, themed.getString(R.string.overlay_command),
-                        role(card, androidx.appcompat.R.attr.colorError)),
+        boolean file = req.kind.fileLabel() != 0;
+        if (file) {
+            TextView level = sectionLabel(themed, themed.getString(req.kind.fileLabel()), Color.WHITE);
+            GradientDrawable badge = new GradientDrawable();
+            badge.setColor(themed.getColor(req.kind.fileColor()));
+            badge.setCornerRadius(dp(themed, 16));
+            level.setBackground(badge);
+            level.setPadding(dp(themed, 12), dp(themed, 5), dp(themed, 12), dp(themed, 5));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(themed, 12);
+            content.addView(level, lp);
+        }
+        content.addView(sectionLabel(themed, themed.getString(file ? R.string.file_approval_details : R.string.overlay_command),
+                        role(card, file ? com.google.android.material.R.attr.colorOnSurface
+                                : androidx.appcompat.R.attr.colorError)),
                 topMargin(themed, 16));
         content.addView(scrollingBlock(themed, card, req.detail, true), weighted(themed, 6));
 
@@ -187,10 +203,10 @@ final class ConfirmOverlay {
         // ordinary primary for everything else. Colour is the only thing telling
         // the two apart at a glance, which is why it is not the same for both.
         boolean dangerous = req.kind == ConfirmationGate.Kind.SHELL;
-        int container = dangerous
+        int container = file ? themed.getColor(req.kind.fileColor()) : dangerous
                 ? role(card, androidx.appcompat.R.attr.colorError)
                 : role(card, androidx.appcompat.R.attr.colorPrimary);
-        int onContainer = dangerous
+        int onContainer = file ? Color.WHITE : dangerous
                 ? role(card, com.google.android.material.R.attr.colorOnError)
                 : role(card, com.google.android.material.R.attr.colorOnPrimary);
 
