@@ -47,19 +47,23 @@ rm -f "${APK_OUT}" "${ZIP_OUT}"
 cp "${APK_SRC}" "${APK_OUT}"
 
 echo "==> packing the module"
-python - "${MODULE_SRC}" "${ZIP_OUT}" <<'PY'
+python - "${MODULE_SRC}" "${ZIP_OUT}" LICENSE <<'PY'
 import pathlib
 import sys
 import zipfile
 
 source = pathlib.Path(sys.argv[1])
 target = pathlib.Path(sys.argv[2])
+license_file = pathlib.Path(sys.argv[3])
 
 # A fixed timestamp, so two builds of the same tree produce the same bytes and a
 # release artifact can be compared against what is in the repository.
 STAMP = (1980, 1, 1, 0, 0, 0)
 
 with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+    license_info = zipfile.ZipInfo("LICENSE", date_time=STAMP)
+    license_info.external_attr = 0o644 << 16
+    archive.writestr(license_info, license_file.read_bytes())
     for path in sorted(source.rglob("*")):
         if not path.is_file():
             continue
@@ -78,6 +82,7 @@ import sys
 import zipfile
 
 required = {
+    "LICENSE": "the project license for the packaged source",
     "module.prop": "Magisk reads this from the root of the archive",
     "post-fs-data.sh": "the boot counter",
     "service.sh": "the watcher",

@@ -10,7 +10,9 @@ import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Display;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -18,10 +20,13 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.util.List;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import dev.posedmcp.Logx;
 
@@ -256,7 +261,8 @@ public final class AccessibilityBridge {
                         @Override
                         public void onFailure(int errorCode) {
                             failure[0] = "accessibility screenshot failed (code " + errorCode + ")"
-                                    + (errorCode == 1 ? "; the platform rate-limits captures,"
+                                    + (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT
+                                    ? "; the platform rate-limits captures,"
                                     + " wait a moment" : "");
                             done.countDown();
                         }
@@ -281,60 +287,152 @@ public final class AccessibilityBridge {
 
     // ---- input ------------------------------------------------------------
 
-    /**
-     * Sends a tap, swipe or long press.
-     *
-     * <p>Returns once the gesture has actually been dispatched, so "injected"
-     * means it happened rather than that it was queued.
-     */
-    public static void gesture(float fromX, float fromY, float toX, float toY, int durationMs)
+    /** A stroke may already have affected the UI when this exception is returned. */
+    public static final class GestureExecutionException extends IOException {
+        GestureExecutionException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    private static final class GestureCallbacks {
+        static final Handler HANDLER = start();
+
+        private static Handler start() {
+            HandlerThread thread = new HandlerThread("posedmcp-gesture-callbacks");
+            thread.start();
+            return new Handler(thread.getLooper());
+        }
+    }
+
+    public static void gesture(float fromX, float fromY, float toX, float toY, int durationMs,
+            BooleanSupplier cancelled) throws IOException {
+        TouchGesture.Point start = new TouchGesture.Point(fromX, fromY);
+        TouchGesture.Point end = new TouchGesture.Point(toX, toY);
+        gesture(List.of(new TouchGesture.Segment(Math.max(1, durationMs),
+                start.equals(end) ? List.of(start) : List.of(start, end))), cancelled);
+    }
+
+    /** Executes successive strokes on one pointer and releases it on cancellation. */
+    public static void gesture(List<TouchGesture.Segment> segments, BooleanSupplier cancelled)
             throws IOException {
         AccessibilityService current = require();
-        Path path = new Path();
-        path.moveTo(fromX, fromY);
-        if (fromX != toX || fromY != toY) {
-            path.lineTo(toX, toY);
-        }
-        GestureDescription description = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0,
-                        Math.max(1, durationMs)))
-                .build();
-
-        CountDownLatch done = new CountDownLatch(1);
-        String[] failure = {null};
+        GestureDescription.StrokeDescription held = null;
+        TouchGesture.Point heldAt = null;
+        boolean started = false;
+        boolean interrupted = false;
         try {
-            boolean accepted = current.dispatchGesture(description,
-                    new AccessibilityService.GestureResultCallback() {
-                        @Override
-                        public void onCompleted(GestureDescription gestureDescription) {
-                            done.countDown();
-                        }
-
-                        @Override
-                        public void onCancelled(GestureDescription gestureDescription) {
-                            failure[0] = "the gesture was cancelled";
-                            done.countDown();
-                        }
-                    }, null);
-            if (!accepted) {
-                throw new IOException("the system refused the gesture");
+            for (int i = 0; i < segments.size(); i++) {
+                if (cancelled.getAsBoolean()) throw new CancellationException("gesture cancelled");
+                TouchGesture.Segment segment = segments.get(i);
+                Path path = path(segment.path());
+                boolean continues = i + 1 < segments.size();
+                GestureDescription.StrokeDescription stroke = held == null
+                        ? new GestureDescription.StrokeDescription(path, 0, segment.durationMs(), continues)
+                        : held.continueStroke(path, 0, segment.durationMs(), continues);
+                long earliestEnd = SystemClock.uptimeMillis() + segment.durationMs();
+                StrokeResult result = submitStroke(current, stroke);
+                if (result == null) throw new IOException("the system refused the gesture");
+                started = true;
+                if (continues) {
+                    held = stroke;
+                    heldAt = segment.end();
+                }
+                if (!result.await(segment.durationMs() + 2_000L)) {
+                    // Android already cancelled the pointer stream.
+                    held = null;
+                    throw new IOException("Android cancelled the gesture");
+                }
+                // A stationary continuing stroke can report completion just after DOWN.
+                // Keep the original pointer until its requested interval has elapsed.
+                if (continues) SystemClock.sleep(Math.max(0L, earliestEnd - SystemClock.uptimeMillis()));
+                if (!continues) held = null;
             }
-        } catch (IOException e) {
+        } catch (CancellationException e) {
+            if (held != null) {
+                try {
+                    release(current, held, heldAt);
+                } catch (IOException | InterruptedException | RuntimeException releaseFailure) {
+                    if (releaseFailure instanceof InterruptedException) Thread.currentThread().interrupt();
+                    throw new GestureExecutionException("could not verify that the touch was released",
+                            releaseFailure);
+                } finally {
+                    held = null;
+                }
+            }
             throw e;
-        } catch (Throwable t) {
-            throw new IOException("could not dispatch the gesture: " + t);
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            interrupted = e instanceof InterruptedException;
+            if (started || e instanceof GestureExecutionException) {
+                throw new GestureExecutionException("accessibility gesture outcome is uncertain: "
+                        + e.getMessage(), e);
+            }
+            if (e instanceof IllegalArgumentException invalid) throw invalid;
+            throw new IOException("could not dispatch the gesture: " + e.getMessage(), e);
+        } finally {
+            if (held != null) {
+                try {
+                    release(current, held, heldAt);
+                } catch (IOException | InterruptedException | RuntimeException e) {
+                    interrupted |= e instanceof InterruptedException;
+                    Logx.w("could not verify release of an accessibility touch: " + e);
+                }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void release(AccessibilityService current,
+            GestureDescription.StrokeDescription held, TouchGesture.Point position)
+            throws IOException, InterruptedException {
+        StrokeResult result = submitStroke(current, held.continueStroke(path(List.of(position)),
+                0, 20, false));
+        if (result == null || !result.await(2_020L)) {
+            throw new IOException("Android did not complete the release stroke");
+        }
+    }
+
+    private static Path path(List<TouchGesture.Point> points) {
+        Path path = new Path();
+        TouchGesture.Point first = points.get(0);
+        path.moveTo(first.x(), first.y());
+        for (int i = 1; i < points.size(); i++) {
+            TouchGesture.Point point = points.get(i);
+            path.lineTo(point.x(), point.y());
+        }
+        return path;
+    }
+
+    private static StrokeResult submitStroke(AccessibilityService current,
+            GestureDescription.StrokeDescription stroke) throws IOException {
+        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+        StrokeResult result = new StrokeResult();
+        try {
+            return current.dispatchGesture(gesture, result, GestureCallbacks.HANDLER) ? result : null;
+        } catch (RuntimeException e) {
+            throw new GestureExecutionException("gesture dispatch failed", e);
+        }
+    }
+
+    private static final class StrokeResult extends AccessibilityService.GestureResultCallback {
+        private final CountDownLatch done = new CountDownLatch(1);
+        private boolean completed;
+
+        @Override
+        public void onCompleted(GestureDescription description) {
+            completed = true;
+            done.countDown();
         }
 
-        try {
-            if (!done.await(10, TimeUnit.SECONDS)) {
-                throw new IOException("the gesture did not complete");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("interrupted while gesturing");
+        @Override
+        public void onCancelled(GestureDescription description) {
+            done.countDown();
         }
-        if (failure[0] != null) {
-            throw new IOException(failure[0]);
+
+        boolean await(long timeoutMs) throws IOException, InterruptedException {
+            if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                throw new IOException("the gesture callback timed out");
+            }
+            return completed;
         }
     }
 

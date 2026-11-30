@@ -2,6 +2,23 @@ plugins {
     id("com.android.application")
 }
 
+abstract class PackageProjectLicense : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val licenseFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun copyLicense() {
+        licenseFile.get().asFile.copyTo(
+            outputDirectory.file("licenses/PosEdMCP.txt").get().asFile,
+            overwrite = true,
+        )
+    }
+}
+
 android {
     namespace = "dev.posedmcp"
     compileSdk = 36
@@ -12,8 +29,8 @@ android {
         applicationId = "dev.posedmcp"
         minSdk = 31
         targetSdk = 36
-        versionCode = 24
-        versionName = "1.1.9-rootless"
+        versionCode = 25
+        versionName = "1.1.10-rootless"
 
         // Only the ABI the module is used on. The library is small, but the APK
         // is loaded into every scoped process, so there is no reason to carry
@@ -75,11 +92,19 @@ android {
             excludes += setOf(
                 "META-INF/*.kotlin_module",
                 "META-INF/*.version",
-                "META-INF/LICENSE*",
-                "META-INF/NOTICE*",
             )
+            merges += setOf("META-INF/LICENSE*", "META-INF/NOTICE*")
         }
     }
+}
+
+androidComponents.onVariants { variant ->
+    val taskName = "package${variant.name.replaceFirstChar(Char::uppercaseChar)}ProjectLicense"
+    val licenseTask = tasks.register<PackageProjectLicense>(taskName) {
+        licenseFile.set(rootProject.layout.projectDirectory.file("LICENSE"))
+        outputDirectory.set(layout.buildDirectory.dir("generated/project-license/${variant.name}"))
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(licenseTask, PackageProjectLicense::outputDirectory)
 }
 
 dependencies {

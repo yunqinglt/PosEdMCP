@@ -49,6 +49,9 @@ public final class Wire {
      * waited its turn.
      */
     public static final int LOOPBACK_CONNECT_TIMEOUT_MS = 500;
+    static final int HANDSHAKE_TIMEOUT_MS = 5_000;
+    static final int APPROVAL_TIMEOUT_MS = 300_000;
+    static final int BRIDGE_PROTOCOL = 2;
 
     private Wire() {
     }
@@ -60,21 +63,33 @@ public final class Wire {
         // with no timeout at all, and one set afterwards applies to reads. That
         // is what the parameter here used to do - it was named for the connect
         // and never touched it.
-        s.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port),
-                connectTimeoutMs);
-        s.setTcpNoDelay(true);
-        s.setSoTimeout(connectTimeoutMs);
-        return s;
+        try {
+            s.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port),
+                    connectTimeoutMs);
+            s.setTcpNoDelay(true);
+            s.setKeepAlive(true);
+            s.setSoTimeout(connectTimeoutMs);
+            return s;
+        } catch (IOException | RuntimeException e) {
+            s.close();
+            throw e;
+        }
     }
 
     public static BufferedReader reader(Socket socket) throws IOException {
-        return new BufferedReader(
-                new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8), 8192);
+        return reader(socket.getInputStream());
+    }
+
+    public static BufferedReader reader(java.io.InputStream stream) {
+        return new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8), 8192);
     }
 
     public static Writer writer(Socket socket) throws IOException {
-        return new BufferedWriter(
-                new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), 8192);
+        return writer(socket.getOutputStream());
+    }
+
+    public static Writer writer(java.io.OutputStream stream) {
+        return new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8), 8192);
     }
 
     /**
@@ -83,7 +98,11 @@ public final class Wire {
      * @throws IOException if the peer sends a line that is not a JSON object
      */
     public static JSONObject readJson(BufferedReader in) throws IOException {
-        String line = readLine(in);
+        return readJson(in, MAX_LINE_CHARS);
+    }
+
+    public static JSONObject readJson(BufferedReader in, int maxChars) throws IOException {
+        String line = readLine(in, maxChars);
         if (line == null) {
             return null;
         }
@@ -98,7 +117,7 @@ public final class Wire {
     }
 
 
-    private static String readLine(BufferedReader in) throws IOException {
+    private static String readLine(BufferedReader in, int maxChars) throws IOException {
         StringBuilder sb = new StringBuilder(256);
         int c;
         boolean any = false;
@@ -108,8 +127,8 @@ public final class Wire {
                 return stripTrailingCr(sb);
             }
             sb.append((char) c);
-            if (sb.length() > MAX_LINE_CHARS) {
-                throw new IOException("bridge line exceeds " + MAX_LINE_CHARS + " chars");
+            if (sb.length() > maxChars) {
+                throw new IOException("JSON line exceeds " + maxChars + " chars");
             }
         }
         return any ? stripTrailingCr(sb) : null;
