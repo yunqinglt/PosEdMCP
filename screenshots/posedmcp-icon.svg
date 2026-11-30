@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-label="PosEdMCP">
+  <rect width="108" height="108" rx="24" fill="#101726" />
+  <circle cx="72" cy="28" r="5" fill="#F0E6C8" />
+  <path d="M26 42h56v8H26z M30 50h48v20H30z M38 70a16 16 0 0 1 32 0z" fill="#E3D8BC" fill-rule="evenodd" />
+  <path d="M30 74h48v3H30z" fill="#3E6E6E" fill-opacity=".5" />
+</svg>
