@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
 
@@ -143,9 +144,13 @@ public final class ConfirmationGate {
     private static final ReentrantLock PROMPT_LOCK = new ReentrantLock(true);
 
     private static final class Pending {
+        final long deadline;
         final CountDownLatch latch = new CountDownLatch(1);
-        volatile boolean approved;
-        volatile String note = "no answer";
+        boolean approved;
+
+        Pending(long deadline) {
+            this.deadline = deadline;
+        }
     }
 
     private ConfirmationGate() {
@@ -229,52 +234,46 @@ public final class ConfirmationGate {
             return new Decision(true, "confirmation disabled for " + req.kind.name().toLowerCase());
         }
 
-        PROMPT_LOCK.lock();
+        long deadline = SystemClock.elapsedRealtime() + Math.max(1L, req.timeoutMs);
         try {
+            if (!PROMPT_LOCK.tryLock(remaining(deadline), TimeUnit.MILLISECONDS)) {
+                return new Decision(false, "timed out waiting for another approval request to finish");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Decision(false, "confirmation interrupted");
+        }
+        try {
+            if (remaining(deadline) == 0) return expired(req);
             if (Settings.canDrawOverlays(ctx)) {
-                Decision viaOverlay = askViaOverlay(ctx, req);
+                Decision viaOverlay = ConfirmOverlay.ask(ctx, req, deadline);
                 if (viaOverlay != null) {
                     return viaOverlay;
                 }
-                Logx.w("overlay unavailable despite permission; falling back to a notification");
+                Logx.i("confirmation overlay unavailable; trying the approval notification");
             }
-            if (canNotify(ctx)) {
-                return askViaNotification(ctx, req);
-            }
-            return new Decision(false,
-                    "cannot ask for approval: grant \"display over other apps\" (and notification) "
-                            + "permission to PosEdMCP, then retry");
+            if (remaining(deadline) == 0) return expired(req);
+            return askViaNotification(ctx, req, deadline);
         } finally {
             PROMPT_LOCK.unlock();
         }
     }
 
-    private static Decision askViaOverlay(Context ctx, Request req) {
-        Pending pending = new Pending();
-        boolean shown = ConfirmOverlay.show(ctx, req, (approved, note) -> {
-            pending.approved = approved;
-            pending.note = note;
-            pending.latch.countDown();
-        });
-        if (!shown) {
-            return null;
-        }
-        // The overlay enforces its own countdown and removes itself.
-        return await(pending, req.timeoutMs + 5_000L, null);
-    }
-
-    private static Decision askViaNotification(Context ctx, Request req) {
-        Pending pending = new Pending();
-        long id = IDS.getAndIncrement();
-        PENDING.put(id, pending);
-
+    private static Decision askViaNotification(Context ctx, Request req, long deadline) {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-        if (nm == null) {
-            PENDING.remove(id);
-            return new Decision(false, "notification service unavailable");
+        if (!canNotify(ctx, nm)) {
+            return new Decision(false, "the confirmation overlay is unavailable and PosEdMCP"
+                    + " notifications are disabled");
         }
         ensureChannel(nm);
+        NotificationChannel channel = nm.getNotificationChannel(CHANNEL_ID);
+        if (channel == null || channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            return new Decision(false, "the confirmation overlay is unavailable and the PosEdMCP"
+                    + " approval notification channel is disabled");
+        }
 
+        long id = IDS.getAndIncrement();
+        int notificationId = NOTIFICATION_ID_BASE + (int) (id % 1000);
         String body = req.detail + (TextUtils.isEmpty(req.reason) ? "" : "\n\nWhy: " + req.reason);
 
         Notification.Builder builder = new Notification.Builder(ctx, CHANNEL_ID)
@@ -293,14 +292,23 @@ public final class ConfirmationGate {
                     .setVisibility(Notification.VISIBILITY_PRIVATE);
         }
 
-        Notification notification = builder.build();
-        nm.notify(NOTIFICATION_ID_BASE + (int) (id % 1000), notification);
-
+        Pending pending = new Pending(deadline);
+        PENDING.put(id, pending);
         try {
-            return await(pending, req.timeoutMs,
-                    () -> nm.cancel(NOTIFICATION_ID_BASE + (int) (id % 1000)));
+            if (remaining(deadline) == 0) return expired(req);
+            nm.notify(notificationId, builder.build());
+            if (!pending.latch.await(remaining(deadline), TimeUnit.MILLISECONDS)) return expired(req);
+            return new Decision(pending.approved,
+                    pending.approved ? "approved by the user" : "denied by the user");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Decision(false, "confirmation interrupted");
+        } catch (SecurityException e) {
+            Logx.w("could not post approval notification: " + e);
+            return new Decision(false, "could not post the PosEdMCP approval notification");
         } finally {
             PENDING.remove(id);
+            nm.cancel(notificationId);
         }
     }
 
@@ -315,31 +323,21 @@ public final class ConfirmationGate {
 
     /** Called by {@link ConfirmActionReceiver} when the user taps a notification action. */
     static boolean resolve(long id, boolean approved) {
-        Pending pending = PENDING.get(id);
-        if (pending == null) {
+        Pending pending = PENDING.remove(id);
+        if (pending == null || remaining(pending.deadline) == 0) {
             return false;
         }
         pending.approved = approved;
-        pending.note = approved ? "approved by the user" : "denied by the user";
         pending.latch.countDown();
         return true;
     }
 
-    private static Decision await(Pending pending, long timeoutMs, Runnable cleanup) {
-        try {
-            boolean answered = pending.latch.await(Math.max(1L, timeoutMs), TimeUnit.MILLISECONDS);
-            if (!answered) {
-                return new Decision(false, "no answer within " + (timeoutMs / 1000) + "s");
-            }
-            return new Decision(pending.approved, pending.note);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new Decision(false, "confirmation interrupted");
-        } finally {
-            if (cleanup != null) {
-                cleanup.run();
-            }
-        }
+    static Decision expired(Request req) {
+        return new Decision(false, "no answer within " + (req.timeoutMs / 1000) + "s");
+    }
+
+    private static long remaining(long deadline) {
+        return Math.max(0L, deadline - SystemClock.elapsedRealtime());
     }
 
     private static String oneLine(String value, int limit) {
@@ -350,14 +348,12 @@ public final class ConfirmationGate {
         return flat.length() <= limit ? flat : flat.substring(0, limit) + "...";
     }
 
-    private static boolean canNotify(Context ctx) {        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            return true;
-        }
-        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+    private static boolean canNotify(Context ctx, NotificationManager nm) {
         if (nm == null || !nm.areNotificationsEnabled()) {
             return false;
         }
-        return ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
