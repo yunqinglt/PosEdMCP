@@ -8,7 +8,7 @@
     <string name="accessibility_description">Lets 奈何桥 act on this device on your behalf: capture the screen, send taps and swipes, and read the current screen\'s controls. Everything it does also keeps the server running so an agent can reach it while another app is in front. Every action still asks you first.</string>
 
     <!-- Tabs -->
-    <string name="tab_status">Status</string>
+    <string name="tab_service">Service</string>
     <string name="tab_scripts">Scripts</string>
     <string name="tab_hooks">Hooks</string>
 
@@ -24,27 +24,24 @@
     <string name="toast_no_app_for_url">Nothing on this device can open %1$s</string>
 
     <!-- About -->
-    <string name="about_framework">ACTIVE FRAMEWORK</string>
+    <string name="about_framework">Active framework</string>
     <string name="about_not_running">the service is not running</string>
     <string name="about_not_reported">not reported yet</string>
     <string name="about_reported_by">reported by %1$s</string>
     <string name="about_start_an_app">start any application in this module\'s scope and it will say</string>
 
     <!-- Status tab -->
-    <string name="section_status">STATUS</string>
-    <string name="label_service">Service</string>
-    <string name="value_running">running</string>
-    <string name="value_stopped">stopped</string>
-    <string name="label_mcp_endpoint">MCP endpoint</string>
+    <string name="value_running">Running</string>
+    <string name="value_stopped">Stopped</string>
+    <string name="label_mcp_endpoint">MCP address</string>
     <string name="label_bridge_port">Bridge port</string>
     <string name="label_system_bridge">System bridge</string>
     <string name="value_connected">connected</string>
     <string name="value_offline">offline</string>
     <string name="label_module_processes">Module processes</string>
     <string name="value_processes_connected">%1$d connected</string>
-    <string name="section_auxiliary_apps">AUXILIARY APPS</string>
-    <string name="auxiliary_apps_intro">Companion applications share capabilities through explicit interfaces. More companions can appear here later.</string>
-    <string name="auxiliary_loading">checking companions…</string>
+    <string name="section_auxiliary_apps">Companion apps</string>
+    <string name="auxiliary_loading">Checking companion apps…</string>
     <string name="auxiliary_deploy">Deploy</string>
     <string name="auxiliary_available">installed and reachable</string>
     <string name="auxiliary_unavailable">not installed or unreachable</string>
@@ -54,28 +51,28 @@
     <string name="auxiliary_operations">%1$d analysis operations</string>
     <string name="label_overlay_permission">Overlay permission</string>
     <string name="value_granted">granted</string>
-    <string name="value_not_granted">NOT granted</string>
-    <string name="label_battery">Battery</string>
+    <string name="value_not_granted">Not granted</string>
+    <string name="label_battery">Battery optimisation</string>
     <string name="value_battery_unrestricted">unrestricted</string>
-    <string name="value_battery_optimised">OPTIMISED - the service will freeze</string>
+    <string name="value_battery_optimised">Optimised</string>
     <string name="label_accessibility">Accessibility</string>
     <string name="value_a11y_enabled">enabled</string>
-    <string name="value_a11y_connecting">switched on, not connected yet</string>
-    <string name="value_a11y_stuck">ON BUT NOT RUNNING</string>
-    <string name="value_a11y_off">NOT enabled</string>
-    <string name="body_a11y_stuck">It is still switched on; the system is simply not running it, and it will not reconnect on its own. This usually means the accessibility framework marked the service malfunctioning when this app\'s process was killed - which this ROM does on its own schedule - after which it stops binding it. The switch in Settings already reads as on, which is why turning it \"on\" there changes nothing: it has to be switched off and on. Repair does exactly that.</string>
-    <string name="body_a11y_connecting">It is switched on and has not attached yet. This page is a snapshot rather than a live view, so it says this for a moment after the app restarts. If it still says it in a minute, it is the malfunction state and Repair is the answer.</string>
-    <string name="body_a11y_off">Accessibility is what keeps this app running: an application hosting an enabled accessibility service holds a system binding, so it is not frozen once it leaves the screen. Without it the MCP endpoint goes silent exactly when an agent in another app tries to use it. It is also what provides screen capture, gestures and the view tree without root.</string>
-    <string name="body_a11y_on">This is also what keeps the app alive: an application hosting an enabled accessibility service holds a system binding, so it is not frozen once it leaves the screen.</string>
+    <string name="value_a11y_connecting">Waiting for the service to connect</string>
+    <string name="value_a11y_stuck">Enabled but offline</string>
+    <string name="value_a11y_off">Not enabled</string>
+    <string name="body_a11y_stuck">Android stopped binding to the service. Use Repair accessibility to switch it off and on again.</string>
+    <string name="body_a11y_connecting">Android may take a moment to connect after the app restarts.</string>
+    <string name="body_a11y_off">Enable access to capture screens, send gestures, read controls and keep the service running in the background.</string>
+    <string name="body_a11y_on">Supports screen capture, gestures and reading controls while keeping the service available in the background.</string>
     <string name="action_repair_accessibility">Repair accessibility…</string>
-    <string name="body_battery_optimisation">Battery optimisation also freezes the process in the background. Grant unrestricted battery use, and on ColorOS also allow background activity for 奈何桥 in the battery settings.</string>
-    <string name="body_overlay_permission">Without the overlay permission, approval prompts fall back to a notification. If that also fails, privileged calls are refused.</string>
+    <string name="body_battery_optimisation">Allow unrestricted battery use to keep the service running. On ColorOS, also allow background activity.</string>
+    <string name="body_overlay_permission">Approval prompts use notifications when this permission is off. Privileged calls are refused if the notification cannot be shown.</string>
 
-    <string name="section_endpoint">ENDPOINT</string>
+    <string name="section_endpoint">Connection</string>
     <string name="label_bearer_token">Bearer token</string>
     <string name="action_copy_url">Copy URL</string>
     <string name="action_copy_token">Copy token</string>
-    <string name="action_rotate">Rotate</string>
+    <string name="action_rotate">Rotate credentials</string>
     <string name="clip_url">奈何桥 URL</string>
     <string name="clip_token">奈何桥 token</string>
     <string name="toast_tokens_rotated">Tokens rotated</string>
@@ -92,12 +89,9 @@
     <string name="scope_extended_targets">Experimental target packages (one per line)</string>
     <string name="scope_native_files_body">Off by default. Installs global libc file hooks; these can conflict with native loaders and app protection. Known incompatible apps are skipped. Disable this option if an app stops at startup. After changing it, close and reopen the target app.</string>
 
-    <string name="section_actions">ACTIONS</string>
+    <string name="section_permissions">Permissions</string>
     <string name="action_stop_service">Stop service</string>
     <string name="action_start_service">Start service</string>
-    <string name="action_overlay">Overlay</string>
-    <string name="action_battery">Battery</string>
-    <string name="action_accessibility">Accessibility</string>
     <string name="action_accessibility_settings">Accessibility settings</string>
     <string name="toast_overlay_settings_failed">Could not open overlay settings</string>
     <string name="toast_turn_on_in_list">Turn on 奈何桥 in the list</string>
@@ -112,7 +106,7 @@
     <string name="toggle_confirm_plugin">Confirm plugin loading and calls</string>
     <string name="toggle_autostart">Start automatically after reboot</string>
 
-    <string name="section_tools">TOOLS</string>
+    <string name="section_tools">Tools</string>
     <string name="body_tools">Read-only tools never prompt. Everything else asks the user before it runs.</string>
     <string name="tools_service_not_running">(the service is not running)</string>
     <string name="tools_read_only">read-only</string>
@@ -254,7 +248,6 @@
     <string name="peer_approve_label">奈何桥</string>
 
     <!-- The toolbar button, and the two things behind it -->
-    <string name="more_info">More</string>
     <string name="special_settings">Special settings…</string>
 
     <!-- Special settings: countermeasures that ship inside this APK -->
@@ -325,4 +318,9 @@ Once it is on, it can be paused here at any time but not deleted - and the rescu
     <string name="scope_domain_hint">One domain per line, e.g. ads.example.com</string>
     <string name="scope_policy_save">Save scope policies</string>
     <string name="scope_policy_saved">Saved. Restart affected scoped apps to apply.</string>
+    <string name="section_app_settings">App settings</string>
+    <string name="entry_status">%1$s · %2$s</string>
+    <string name="action_view_addresses">View full addresses</string>
+    <string name="list_expanded">Expanded</string>
+    <string name="list_collapsed">Collapsed</string>
 </resources>

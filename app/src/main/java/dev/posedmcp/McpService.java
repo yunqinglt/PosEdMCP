@@ -50,6 +50,7 @@ public final class McpService extends Service {
 
     public static final String ACTION_START = "dev.posedmcp.action.START";
     public static final String ACTION_STOP = "dev.posedmcp.action.STOP";
+    private static final String ACTION_RELOAD_CREDENTIALS = "dev.posedmcp.action.RELOAD_CREDENTIALS";
 
     private static final String CHANNEL_ID = "posedmcp-service";
     private static final int NOTIFICATION_ID = 4100;
@@ -113,6 +114,10 @@ public final class McpService extends Service {
 
     public static void stop(Context context) {
         context.startService(new Intent(context, McpService.class).setAction(ACTION_STOP));
+    }
+
+    static void reloadCredentials(Context context) {
+        context.startService(new Intent(context, McpService.class).setAction(ACTION_RELOAD_CREDENTIALS));
     }
 
     @Override
@@ -217,6 +222,15 @@ public final class McpService extends Service {
             shutdown();
             stopSelf();
             return START_NOT_STICKY;
+        }
+        if (ACTION_RELOAD_CREDENTIALS.equals(action)) {
+            // Keep the foreground service alive while its listeners pick up the new tokens.
+            if (started.get()) {
+                shutdown();
+                BridgeCredentials.publish(this, prefs.bridgeToken(), prefs.bridgePort());
+                startServers();
+            }
+            return START_STICKY;
         }
 
         startForegroundNow();
