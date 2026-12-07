@@ -13,7 +13,7 @@
     <string name="accessibility_description">让奈何桥代替你操作这台设备：截屏、发送点击和滑动、读取当前界面的控件。它同时也负责保活，这样即使别的应用在前台，agent 也够得到服务器。每一个动作仍然会先问你。</string>
 
     <!-- Tabs -->
-    <string name="tab_status">状态</string>
+    <string name="tab_service">服务</string>
     <string name="tab_scripts">脚本</string>
     <string name="tab_hooks">钩子</string>
 
@@ -36,11 +36,9 @@
     <string name="about_start_an_app">启动任意一个在本模块作用域内的应用，它就会报告</string>
 
     <!-- Status tab -->
-    <string name="section_status">状态</string>
-    <string name="label_service">服务</string>
     <string name="value_running">运行中</string>
     <string name="value_stopped">已停止</string>
-    <string name="label_mcp_endpoint">MCP 端点</string>
+    <string name="label_mcp_endpoint">MCP 地址</string>
     <string name="label_bridge_port">桥端口</string>
     <string name="label_system_bridge">系统桥</string>
     <string name="value_connected">已连接</string>
@@ -48,7 +46,6 @@
     <string name="label_module_processes">模块进程</string>
     <string name="value_processes_connected">%1$d 个已连接</string>
     <string name="section_auxiliary_apps">辅助应用</string>
-    <string name="auxiliary_apps_intro">辅助应用通过明确接口共享能力，未来可以在这里加入更多辅助应用。</string>
     <string name="auxiliary_loading">正在检查辅助应用…</string>
     <string name="auxiliary_deploy">Deploy</string>
     <string name="auxiliary_available">已安装且可连接</string>
@@ -60,27 +57,27 @@
     <string name="label_overlay_permission">悬浮窗权限</string>
     <string name="value_granted">已授予</string>
     <string name="value_not_granted">未授予</string>
-    <string name="label_battery">电池</string>
+    <string name="label_battery">电池优化</string>
     <string name="value_battery_unrestricted">不受限制</string>
-    <string name="value_battery_optimised">被优化 - 服务会被冻结</string>
+    <string name="value_battery_optimised">已开启优化</string>
     <string name="label_accessibility">无障碍</string>
     <string name="value_a11y_enabled">已启用</string>
-    <string name="value_a11y_connecting">已打开，但还没连上</string>
+    <string name="value_a11y_connecting">正在等待服务连接</string>
     <string name="value_a11y_stuck">已启用但没有运行</string>
     <string name="value_a11y_off">未启用</string>
-    <string name="body_a11y_stuck">它其实还开着，只是系统不再运行它，而且它不会自己连回来。这通常意味着本应用的进程被杀掉时（这台 ROM 会按自己的节奏做这件事），无障碍框架把这个服务标成了"出现故障"，之后就不再绑定它。设置里那个开关显示的仍然是开，所以在那里再"打开"一次没有任何作用：必须关掉再打开。上面的修复按钮做的就是这件事。</string>
-    <string name="body_a11y_connecting">它已经打开，只是还没接上。这一页是快照而不是实时视图，所以应用刚重启时它会这样显示一会儿。如果一分钟后还是这样，那就是故障状态，用修复。</string>
-    <string name="body_a11y_off">无障碍是让这个应用活下去的东西：一个启用了无障碍服务的应用持有系统绑定，所以离开屏幕后不会被冻结。没有它，MCP 端点会在别的应用里的 agent 正要用它的时候恰好哑掉。截屏、手势和控件树也同样是它提供的，而且不需要 root。</string>
-    <string name="body_a11y_on">这也正是让本应用保活的东西：一个启用了无障碍服务的应用持有系统绑定，所以离开屏幕后不会被冻结。</string>
+    <string name="body_a11y_stuck">系统已停止绑定服务。点击「修复无障碍」，即可关闭并重新开启服务。</string>
+    <string name="body_a11y_connecting">应用重启后，系统可能需要一点时间连接无障碍服务。</string>
+    <string name="body_a11y_off">开启后可截屏、发送手势、读取界面控件，并让服务在后台保持运行。</string>
+    <string name="body_a11y_on">支持截屏、手势和控件读取，并让服务在后台保持运行。</string>
     <string name="action_repair_accessibility">修复无障碍…</string>
-    <string name="body_battery_optimisation">电池优化同样会在后台冻结进程。请把电池使用设为不受限制，ColorOS 上还要在电池设置里允许奈何桥后台活动。</string>
-    <string name="body_overlay_permission">没有悬浮窗权限时，确认弹窗会退化成一条通知。如果连通知也发不出去，特权调用会被直接拒绝。</string>
+    <string name="body_battery_optimisation">将电池使用设为不受限制，以保持后台服务运行。ColorOS 还需允许后台活动。</string>
+    <string name="body_overlay_permission">未授权时，确认请求会改用通知。通知也无法显示时，特权调用会被拒绝。</string>
 
-    <string name="section_endpoint">端点</string>
+    <string name="section_endpoint">连接</string>
     <string name="label_bearer_token">凭据（Bearer token）</string>
     <string name="action_copy_url">复制地址</string>
     <string name="action_copy_token">复制凭据</string>
-    <string name="action_rotate">更换</string>
+    <string name="action_rotate">更换凭据</string>
     <string name="clip_url">奈何桥 URL</string>
     <string name="clip_token">奈何桥 token</string>
     <string name="toast_tokens_rotated">凭据已更换</string>
@@ -97,12 +94,9 @@
     <string name="scope_extended_targets">扩展规则应用包名（每行一个）</string>
     <string name="scope_native_files_body">默认关闭。此项安装全局 libc 文件钩子，可能与原生加载器及应用保护冲突；已知不兼容的应用会自动跳过。应用启动异常时请关闭此项；修改后关闭并重新打开目标应用。</string>
 
-    <string name="section_actions">操作</string>
+    <string name="section_permissions">权限设置</string>
     <string name="action_stop_service">停止服务</string>
     <string name="action_start_service">启动服务</string>
-    <string name="action_overlay">悬浮窗</string>
-    <string name="action_battery">电池</string>
-    <string name="action_accessibility">无障碍</string>
     <string name="action_accessibility_settings">无障碍设置</string>
     <string name="toast_overlay_settings_failed">无法打开悬浮窗设置</string>
     <string name="toast_turn_on_in_list">请在列表里打开奈何桥</string>
@@ -259,7 +253,6 @@
     <string name="peer_approve_label">奈何桥</string>
 
     <!-- 右上角那个按钮，以及它后面的两项 -->
-    <string name="more_info">更多信息</string>
     <string name="special_settings">特殊设置…</string>
 
     <!-- 特殊设置：随 APK 内置的反制措施 -->
@@ -330,4 +323,9 @@
     <string name="scope_domain_hint">每行一个域名，例如 ads.example.com</string>
     <string name="scope_policy_save">保存作用域策略</string>
     <string name="scope_policy_saved">已保存，重启目标作用域应用后生效。</string>
+    <string name="section_app_settings">应用设置</string>
+    <string name="entry_status">%1$s · %2$s</string>
+    <string name="action_view_addresses">查看完整地址</string>
+    <string name="list_expanded">已展开</string>
+    <string name="list_collapsed">已折叠</string>
 </resources>

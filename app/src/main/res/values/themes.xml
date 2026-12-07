@@ -1,22 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <!--
-      Material 3. DayNight so the screen follows the system rather than pinning a
-      palette, and NoActionBar because the screen draws its own toolbar - the app
-      only has one, and an ActionBar would sit above a title we already show.
-
-      DynamicColors applies the wallpaper palette on top of this at runtime on
-      Android 12+, so most of the time none of the roles below are what you see.
-      They are the fallback for a device or a user that does not want that.
-    -->
-    <style name="Theme.PosEdMCP" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Edge to edge: the toolbar's own surface runs under the status bar and
-             the content is inset by fitsSystemWindows on the root layout. -->
+    <!-- DynamicColors overlays the system wallpaper palette at runtime. -->
+    <style name="Theme.PosEdMCP" parent="Theme.Material3Expressive.DayNight.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
         <item name="android:windowLightNavigationBar">?attr/isLightTheme</item>
+        <item name="bottomNavigationStyle">@style/Widget.PosEdMCP.NavigationBar</item>
+        <item name="extendedFloatingActionButtonStyle">@style/Widget.Material3Expressive.ExtendedFloatingActionButton.Small</item>
+        <item name="materialButtonStyle">@style/Widget.Material3Expressive.Button</item>
+        <item name="materialButtonTonalStyle">@style/Widget.Material3Expressive.Button.TonalButton</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.Material3Expressive.Button.OutlinedButton</item>
+        <item name="materialButtonToggleGroupStyle">@style/Widget.Material3Expressive.MaterialButtonToggleGroup</item>
+        <item name="materialCardViewStyle">@style/Widget.PosEdMCP.Card</item>
+        <item name="listItemCardViewSegmentedStyle">@style/Widget.PosEdMCP.ListItem</item>
+    </style>
+
+    <style name="Widget.PosEdMCP.NavigationBar" parent="Widget.Material3Expressive.BottomNavigationView">
+        <item name="android:background">@drawable/navigation_bar_background</item>
+        <item name="itemIconGravity">top</item>
+        <item name="itemActiveIndicatorStyle">@style/Widget.PosEdMCP.NavigationBar.Indicator</item>
+    </style>
+
+    <style name="Widget.PosEdMCP.NavigationBar.Indicator" parent="Widget.Material3Expressive.BottomNavigationView.ActiveIndicator">
+        <item name="android:color">?attr/colorPrimaryContainer</item>
+    </style>
+
+    <style name="Widget.PosEdMCP.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="shapeAppearance">?attr/shapeAppearanceCornerLarge</item>
+    </style>
+
+    <style name="Widget.PosEdMCP.ListItem" parent="Widget.Material3.ListItemCardView.Segmented">
+        <item name="cardBackgroundColor">?attr/colorSurfaceContainer</item>
+        <item name="contentPaddingTop">0dp</item>
+        <item name="contentPaddingBottom">0dp</item>
+        <item name="contentPaddingLeft">0dp</item>
+        <item name="contentPaddingRight">0dp</item>
     </style>
 
 </resources>

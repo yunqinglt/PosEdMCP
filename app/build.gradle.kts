@@ -29,8 +29,8 @@ android {
         applicationId = "dev.posedmcp"
         minSdk = 31
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.1.10-rootless"
+        versionCode = 26
+        versionName = "1.1.11-rootless"
 
         // Only the ABI the module is used on. The library is small, but the APK
         // is loaded into every scoped process, so there is no reason to carry
@@ -121,13 +121,9 @@ dependencies {
     // of them to emulate the other.
     compileOnly("io.github.libxposed:api:102.0.0")
 
-    // Material 3 for the app's own screen. AppCompat comes with it: a Material3
-    // theme is an AppCompat theme, so the activity has to be an
-    // AppCompatActivity for the widgets to pick up their styling. Both bring
-    // androidx.annotation in transitively, which is why it is no longer declared
-    // on its own - pinning it here fought the version the runtime resolves.
+    // The app's Views use the Material 3 Expressive AppCompat theme and widgets.
     implementation("androidx.appcompat:appcompat:1.7.1")
-    implementation("com.google.android.material:material:1.13.0")
+    implementation("com.google.android.material:material:1.14.0")
 
     // On-device smali disassembly and assembly. Pure Java, so it runs on ART -
     // apktool would not, its resource decoding shells out to a host-native aapt2.
