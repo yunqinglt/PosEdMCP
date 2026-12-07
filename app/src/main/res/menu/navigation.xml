@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<menu xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:id="@+id/page_service" android:icon="@drawable/ic_service" android:title="@string/tab_service" />
-    <item android:id="@+id/page_scripts" android:icon="@drawable/ic_script" android:title="@string/tab_scripts" />
-    <item android:id="@+id/page_hooks" android:icon="@drawable/ic_hook" android:title="@string/tab_hooks" />
-    <item android:id="@+id/page_about" android:icon="@drawable/ic_about" android:title="@string/about" />
-</menu>
