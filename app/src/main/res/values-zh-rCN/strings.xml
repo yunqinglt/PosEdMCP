@@ -149,10 +149,10 @@
         <item quantity="one">%1$d 个脚本</item>
         <item quantity="other">%1$d 个脚本</item>
     </plurals>
-    <string name="script_in">在 %1$s</string>
+    <string name="action_run_script">运行 %1$s</string>
     <string name="script_never_run">从未运行</string>
-    <string name="script_outcome_ok">成功  %1$s%2$s</string>
-    <string name="script_outcome_failed">失败  %1$s%2$s</string>
+    <string name="script_outcome_ok">成功 · %1$s</string>
+    <string name="script_outcome_failed">失败 · %1$s</string>
     <string name="script_no_output">（结束了，没有输出）</string>
     <string name="toast_running_script">正在运行 %1$s</string>
     <string name="dialog_delete_script_title">删除 %1$s？</string>
@@ -171,7 +171,7 @@
         <item quantity="one">%1$d 个应用</item>
         <item quantity="other">%1$d 个应用</item>
     </plurals>
-    <string name="hook_app_header">%1$s   ·   %2$d / %3$d 开着</string>
+    <string name="hooks_enabled_count">已启用 %1$d/%2$d</string>
     <string name="action_source">源码</string>
     <string name="action_native_details">详情</string>
     <string name="hook_layer_native">Native</string>

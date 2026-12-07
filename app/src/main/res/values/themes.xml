@@ -7,7 +7,6 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">?attr/isLightTheme</item>
         <item name="android:windowLightNavigationBar">?attr/isLightTheme</item>
-        <item name="bottomNavigationStyle">@style/Widget.PosEdMCP.NavigationBar</item>
         <item name="extendedFloatingActionButtonStyle">@style/Widget.Material3Expressive.ExtendedFloatingActionButton.Small</item>
         <item name="materialButtonStyle">@style/Widget.Material3Expressive.Button</item>
         <item name="materialButtonTonalStyle">@style/Widget.Material3Expressive.Button.TonalButton</item>
@@ -15,16 +14,6 @@
         <item name="materialButtonToggleGroupStyle">@style/Widget.Material3Expressive.MaterialButtonToggleGroup</item>
         <item name="materialCardViewStyle">@style/Widget.PosEdMCP.Card</item>
         <item name="listItemCardViewSegmentedStyle">@style/Widget.PosEdMCP.ListItem</item>
-    </style>
-
-    <style name="Widget.PosEdMCP.NavigationBar" parent="Widget.Material3Expressive.BottomNavigationView">
-        <item name="android:background">@drawable/navigation_bar_background</item>
-        <item name="itemIconGravity">top</item>
-        <item name="itemActiveIndicatorStyle">@style/Widget.PosEdMCP.NavigationBar.Indicator</item>
-    </style>
-
-    <style name="Widget.PosEdMCP.NavigationBar.Indicator" parent="Widget.Material3Expressive.BottomNavigationView.ActiveIndicator">
-        <item name="android:color">?attr/colorPrimaryContainer</item>
     </style>
 
     <style name="Widget.PosEdMCP.Card" parent="Widget.Material3.CardView.Filled">

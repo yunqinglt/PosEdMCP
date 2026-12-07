@@ -1,5 +1,6 @@
 package dev.posedmcp;
 
+import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -17,10 +18,13 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.transition.ChangeBounds;
+import android.transition.TransitionManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -30,15 +34,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.recyclerview.widget.RecyclerView;
+import androidx.viewpager2.widget.ViewPager2;
 
 import com.google.android.material.appbar.MaterialToolbar;
-import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.button.MaterialSplitButton;
@@ -51,13 +57,14 @@ import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.listitem.ListItemCardView;
 import com.google.android.material.listitem.ListItemLayout;
 import com.google.android.material.materialswitch.MaterialSwitch;
-import com.google.android.material.navigation.NavigationBarView;
 import com.google.android.material.shape.RelativeCornerSize;
 import com.google.android.material.shape.ShapeAppearanceModel;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import org.json.JSONObject;
 import org.json.JSONArray;
 
@@ -87,6 +94,14 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int REQUEST_NOTIFICATIONS = 100;
     private static final int REQUEST_EXPORT_LOGS = 101;
+    private record Destination(int id, int label, int title, int icon) {}
+
+    private static final Destination[] DESTINATIONS = {
+            new Destination(R.id.page_service, R.string.tab_service, R.string.tab_service, R.drawable.ic_service),
+            new Destination(R.id.page_scripts, R.string.tab_scripts, R.string.scripts_headline, R.drawable.ic_script),
+            new Destination(R.id.page_hooks, R.string.tab_hooks, R.string.hooks_headline, R.drawable.ic_hook),
+            new Destination(R.id.page_about, R.string.about, R.string.about, R.drawable.ic_about)
+    };
     private java.io.File pendingLogExport;
     private boolean collectingLogs;
 
@@ -96,16 +111,13 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout scriptsContent;
     private LinearLayout hooksContent;
     private LinearLayout aboutContent;
-    private ScrollView statusScroll;
-    private ScrollView scriptsScroll;
-    private ScrollView hooksScroll;
-    private ScrollView aboutScroll;
     private ExtendedFloatingActionButton serviceFab;
+    private TextView pageTitle;
     private int selectedPage = R.id.page_service;
     private boolean lastServiceRunning;
     private boolean auxiliaryExpanded;
-    /** Which apps are open on the hook page. Collapsed by default. */
-    private final java.util.Set<String> expandedApps = new java.util.LinkedHashSet<>();
+    private final Set<String> expandedApps = new LinkedHashSet<>();
+    private final Set<String> expandedScripts = new LinkedHashSet<>();
 
     /** The word the user has to type to arm hand-off mode. */
     private static final String HANDOFF_WORD = "HANDOFF";
@@ -163,6 +175,10 @@ public class MainActivity extends AppCompatActivity {
             if (pending != null) pendingLogExport = new java.io.File(pending);
             selectedPage = savedInstanceState.getInt("selectedPage", R.id.page_service);
             auxiliaryExpanded = savedInstanceState.getBoolean("auxiliaryExpanded");
+            ArrayList<String> apps = savedInstanceState.getStringArrayList("expandedApps");
+            ArrayList<String> scripts = savedInstanceState.getStringArrayList("expandedScripts");
+            if (apps != null) expandedApps.addAll(apps);
+            if (scripts != null) expandedScripts.addAll(scripts);
         }
         prefs = Prefs.of(this);
         prefs.ensureTokens();
@@ -172,11 +188,10 @@ public class MainActivity extends AppCompatActivity {
         scriptsContent = column();
         hooksContent = column();
         aboutContent = column();
-        statusScroll = scrolled(statusContent);
-        scriptsScroll = scrolled(scriptsContent);
-        hooksScroll = scrolled(hooksContent);
-        aboutScroll = scrolled(aboutContent);
-        statusContent.setPadding(dp(20), dp(12), dp(20), dp(96));
+        LinearLayout[] pageContents = {statusContent, scriptsContent, hooksContent, aboutContent};
+        for (LinearLayout content : pageContents) {
+            content.setPaddingRelative(dp(20), dp(4), dp(20), content.getPaddingBottom());
+        }
 
         MaterialToolbar toolbar = new MaterialToolbar(this);
         if (getResources().getBoolean(R.bool.rootless_build)) {
@@ -185,26 +200,18 @@ public class MainActivity extends AppCompatActivity {
             toolbar.setTitle(R.string.app_name);
         }
 
-        BottomNavigationView navigation = new BottomNavigationView(this);
-        navigation.inflateMenu(R.menu.navigation);
-        navigation.setLabelVisibilityMode(NavigationBarView.LABEL_VISIBILITY_LABELED);
-        navigation.setItemHorizontalTranslationEnabled(false);
-        navigation.setSelectedItemId(selectedPage);
-        navigation.setOnItemSelectedListener(item -> {
-            int page = item.getItemId();
-            if (page != selectedPage) {
-                selectPage(page);
-                if (page == R.id.page_service) renderStatus();
-                if (page == R.id.page_about) renderAbout();
-            }
-            return true;
-        });
-
+        ViewPager2 pager = new ViewPager2(this);
         FrameLayout pages = new FrameLayout(this);
-        pages.addView(statusScroll);
-        pages.addView(scriptsScroll);
-        pages.addView(hooksScroll);
-        pages.addView(aboutScroll);
+        pages.addView(pager, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrostedNavigation floatingBar = new FrostedNavigation(this, pager);
+        FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        navParams.setMargins(dp(18), 0, dp(18), dp(16));
+        pages.addView(floatingBar, navParams);
+        configurePager(pager, pageContents, floatingBar);
 
         serviceFab = new ExtendedFloatingActionButton(this);
         serviceFab.setOnClickListener(v -> {
@@ -218,7 +225,7 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.END);
         fabParams.setMarginEnd(dp(20));
-        fabParams.bottomMargin = dp(16);
+        fabParams.bottomMargin = dp(96);
         pages.addView(serviceFab, fabParams);
 
         LinearLayout layout = new LinearLayout(this);
@@ -227,17 +234,32 @@ public class MainActivity extends AppCompatActivity {
         layout.setBackgroundColor(color(com.google.android.material.R.attr.colorSurface));
         layout.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+        pageTitle = headline(getString(DESTINATIONS[pageIndex(selectedPage)].title()));
+        layout.addView(pageTitle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         layout.addView(pages, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 0, 1f));
-        LinearLayout.LayoutParams navigationParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        navigationParams.setMargins(dp(12), dp(4), dp(12), dp(8));
-        layout.addView(navigation, navigationParams);
+        floatingBar.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int navTopInset = navParams.bottomMargin + b - t;
+            int fabBottom = navTopInset + dp(12);
+            if (fabParams.bottomMargin != fabBottom) {
+                fabParams.bottomMargin = fabBottom;
+                serviceFab.setLayoutParams(fabParams);
+            }
+            for (LinearLayout content : pageContents) {
+                int padding = navTopInset + dp(content == statusContent ? 80 : 16);
+                if (content.getPaddingBottom() != padding) {
+                    content.setPaddingRelative(dp(20), dp(4), dp(20), padding);
+                }
+            }
+        });
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         ViewCompat.setOnApplyWindowInsetsListener(layout, (view, insets) -> {
             Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                     | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            view.setPadding(safe.left, safe.top, safe.right, 0);
+            navParams.bottomMargin = safe.bottom + dp(16);
+            floatingBar.setLayoutParams(navParams);
             return WindowInsetsCompat.CONSUMED;
         });
         setContentView(layout);
@@ -249,6 +271,90 @@ public class MainActivity extends AppCompatActivity {
         // Opening the app is the user asking for the server to be up; there is
         // no other way to start it without adb.
         McpService.start(this);
+    }
+
+    private void configurePager(ViewPager2 pager, LinearLayout[] contents,
+            FrostedNavigation floatingBar) {
+        ScrollView[] pageViews = new ScrollView[contents.length];
+        for (int i = 0; i < contents.length; i++) {
+            pageViews[i] = scrolled(contents[i]);
+            pageViews[i].setOnScrollChangeListener((v, x, y, oldX, oldY) -> floatingBar.invalidate());
+            contents[i].addOnLayoutChangeListener(
+                    (v, l, t, r, b, oldL, oldT, oldR, oldB) -> floatingBar.invalidate());
+        }
+        pager.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+            @Override public int getItemCount() {
+                return pageViews.length;
+            }
+
+            @NonNull
+            @Override public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent,
+                    int viewType) {
+                FrameLayout container = new FrameLayout(parent.getContext());
+                container.setLayoutParams(new RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                return new RecyclerView.ViewHolder(container) {};
+            }
+
+            @Override public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder,
+                    int position) {
+                FrameLayout container = (FrameLayout) holder.itemView;
+                ScrollView view = pageViews[position];
+                if (view.getParent() == container) return;
+                if (view.getParent() instanceof ViewGroup previous) previous.removeView(view);
+                container.removeAllViews();
+                container.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+        });
+        // Four fixed pages keep their scroll positions and drawer contents while swiping.
+        pager.setOffscreenPageLimit(DESTINATIONS.length - 1);
+        boolean animate = ValueAnimator.areAnimatorsEnabled();
+        if (animate) {
+            pager.setPageTransformer((view, position) -> {
+                float distance = Math.min(Math.abs(position), 1f);
+                view.setAlpha(1f - 0.34f * distance);
+                view.setTranslationY(dp(12) * distance);
+            });
+        }
+        pager.setCurrentItem(pageIndex(selectedPage), false);
+        for (int i = 0; i < DESTINATIONS.length; i++) {
+            int position = i;
+            Destination destination = DESTINATIONS[i];
+            floatingBar.addDestination(destination.id(), destination.icon(), destination.label(),
+                    () -> pager.setCurrentItem(position, animate));
+        }
+        floatingBar.selectDestination(DESTINATIONS[pager.getCurrentItem()].id(), false);
+        pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
+            @Override public void onPageScrolled(int position, float offset, int offsetPixels) {
+                floatingBar.invalidate();
+            }
+
+            @Override public void onPageSelected(int position) {
+                Destination destination = DESTINATIONS[position];
+                int page = destination.id();
+                if (pageTitle == null || page == selectedPage) return;
+                floatingBar.selectDestination(page, animate);
+                selectPage(page);
+                pageTitle.animate().cancel();
+                pageTitle.setText(destination.title());
+                if (animate) {
+                    pageTitle.setAlpha(0f);
+                    pageTitle.setTranslationY(dp(6));
+                    pageTitle.animate().alpha(1f).translationY(0f).setDuration(180)
+                            .setInterpolator(new DecelerateInterpolator()).start();
+                }
+                if (page == R.id.page_service) renderStatus();
+                if (page == R.id.page_about) renderAbout();
+            }
+        });
+    }
+
+    private int pageIndex(int page) {
+        for (int i = 0; i < DESTINATIONS.length; i++) {
+            if (DESTINATIONS[i].id() == page) return i;
+        }
+        return 0;
     }
 
     /** A passive build label beside the title, using the current theme palette. */
@@ -293,7 +399,7 @@ public class MainActivity extends AppCompatActivity {
         renderStatus();
         renderScripts();
         renderHooks();
-        if (selectedPage == R.id.page_about) renderAbout();
+        if (aboutContent.getChildCount() == 0 || selectedPage == R.id.page_about) renderAbout();
         ui.post(serviceStateCheck);
     }
 
@@ -308,10 +414,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void selectPage(int page) {
         selectedPage = page;
-        statusScroll.setVisibility(page == R.id.page_service ? View.VISIBLE : View.GONE);
-        scriptsScroll.setVisibility(page == R.id.page_scripts ? View.VISIBLE : View.GONE);
-        hooksScroll.setVisibility(page == R.id.page_hooks ? View.VISIBLE : View.GONE);
-        aboutScroll.setVisibility(page == R.id.page_about ? View.VISIBLE : View.GONE);
         serviceFab.setVisibility(page == R.id.page_service ? View.VISIBLE : View.GONE);
         if (page != R.id.page_service) {
             ui.removeCallbacks(handoffTick);
@@ -351,6 +453,8 @@ public class MainActivity extends AppCompatActivity {
         if (pendingLogExport != null) state.putString("pendingLogExport", pendingLogExport.getPath());
         state.putInt("selectedPage", selectedPage);
         state.putBoolean("auxiliaryExpanded", auxiliaryExpanded);
+        state.putStringArrayList("expandedApps", new ArrayList<>(expandedApps));
+        state.putStringArrayList("expandedScripts", new ArrayList<>(expandedScripts));
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -700,7 +804,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderAbout() {
         aboutContent.removeAllViews();
-        aboutContent.addView(headline(getString(R.string.about)));
         ShapeableImageView avatar = new ShapeableImageView(this);
         avatar.setImageResource(R.drawable.myprofile);
         avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -733,7 +836,7 @@ public class MainActivity extends AppCompatActivity {
 
         // The framework report requires a bridge round trip.
         McpService service = McpService.instance();
-        if (service != null && service.isRunning()) {
+        if (selectedPage == R.id.page_about && service != null && service.isRunning()) {
             new Thread(() -> {
                 service.refreshFramework();
                 runOnUiThread(() -> {
@@ -788,7 +891,6 @@ public class MainActivity extends AppCompatActivity {
         lastServiceRunning = running;
         updateServiceFab(running);
 
-        statusContent.addView(headline(getString(R.string.tab_service)));
         statusContent.addView(serviceStatusCard(service, running));
         renderEndpoint();
         renderPermissions();
@@ -1212,7 +1314,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderScripts() {
         scriptsContent.removeAllViews();
-        scriptsContent.addView(headline(getString(R.string.scripts_headline)));
         scriptsContent.addView(body(getString(R.string.scripts_intro)));
 
         List<SavedScript> scripts = ScriptStore.of(this).all();
@@ -1224,53 +1325,42 @@ public class MainActivity extends AppCompatActivity {
 
         scriptsContent.addView(section(getResources().getQuantityString(
                 R.plurals.scripts_count, scripts.size(), scripts.size())));
-        for (SavedScript script : scripts) {
-            scriptsContent.addView(scriptCard(script));
+        ListItemLayout[] entries = new ListItemLayout[scripts.size()];
+        for (int i = 0; i < scripts.size(); i++) {
+            entries[i] = scriptEntry(scripts.get(i));
         }
+        addEntries(scriptsContent, entries);
     }
 
-    private View scriptCard(SavedScript script) {
-        MaterialCardView card = new MaterialCardView(this);
-        card.setCardElevation(dp(1));
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(12);
-        card.setLayoutParams(cardParams);
-
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        inner.setPadding(pad, pad, pad, dp(8));
-
-        inner.addView(title(script.name));
-        inner.addView(caption(getString(R.string.script_in, script.packageName)));
-        if (script.effect != null && !script.effect.isEmpty()) {
-            inner.addView(body(script.effect));
+    private ListItemLayout scriptEntry(SavedScript script) {
+        LinearLayout details = cardContent();
+        details.setPaddingRelative(dp(16), 0, dp(16), dp(12));
+        if (!TextUtils.isEmpty(script.effect)) details.addView(body(script.effect));
+        details.addView(listSupportingText(lastRunLine(script)));
+        if (!TextUtils.isEmpty(script.lastOutcome)) {
+            details.addView(emphasizedText(script.lastOutcome));
         }
-        TextView last = caption(lastRunLine(script));
-        last.setTypeface(Typeface.MONOSPACE);
-        inner.addView(last);
 
         LinearLayout actions = row();
-        actions.addView(filledButton(getString(R.string.action_run), v -> runScript(script)));
         actions.addView(tonalButton(getString(R.string.action_open), v -> showSource(script)));
         actions.addView(outlinedButton(getString(R.string.action_delete), v -> confirmDelete(script)));
-        inner.addView(actions);
+        details.addView(actions);
 
-        card.addView(inner);
-        return card;
+        MaterialButton run = iconButton(com.google.android.material.R.attr
+                .materialIconButtonFilledTonalStyle, R.drawable.ic_play, R.string.action_run,
+                () -> runScript(script));
+        run.setContentDescription(getString(R.string.action_run_script, script.name));
+        run.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        return drawer(scriptsContent, script.name, script.packageName, run, details,
+                expandedScripts, script.id);
     }
 
     private String lastRunLine(SavedScript script) {
-        if (script.lastRunAt == 0) {
-            return getString(R.string.script_never_run);
-        }
+        if (script.lastRunAt == 0) return getString(R.string.script_never_run);
         String when = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                 .format(new Date(script.lastRunAt));
-        String outcome = script.lastOutcome == null || script.lastOutcome.isEmpty()
-                ? "" : "\n" + script.lastOutcome;
-        return getString(script.lastRunOk
-                ? R.string.script_outcome_ok : R.string.script_outcome_failed, when, outcome);
+        return getString(script.lastRunOk ? R.string.script_outcome_ok : R.string.script_outcome_failed,
+                when);
     }
 
     private void runScript(SavedScript script) {
@@ -1413,7 +1503,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderHooks() {
         hooksContent.removeAllViews();
-        hooksContent.addView(headline(getString(R.string.hooks_headline)));
         hooksContent.addView(body(getString(R.string.hooks_intro)));
 
         // Stated before the list, because the answer to "why is nothing
@@ -1468,9 +1557,12 @@ public class MainActivity extends AppCompatActivity {
         if (!packages.isEmpty()) {
             hooksContent.addView(section(getResources().getQuantityString(
                     R.plurals.apps_count, packages.size(), packages.size())));
-            for (String pkg : packages) {
-                hooksContent.addView(hookCard(pkg, shown.get(pkg)));
+            ListItemLayout[] entries = new ListItemLayout[packages.size()];
+            for (int i = 0; i < packages.size(); i++) {
+                String pkg = packages.get(i);
+                entries[i] = hookEntry(pkg, shown.get(pkg));
             }
+            addEntries(hooksContent, entries);
         }
     }
 
@@ -1503,52 +1595,16 @@ public class MainActivity extends AppCompatActivity {
         return card;
     }
 
-    private View hookCard(String pkg, List<SavedHook> hooks) {
-        MaterialCardView card = new MaterialCardView(this);
-        card.setCardElevation(dp(1));
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(12);
-        card.setLayoutParams(cardParams);
-
-        LinearLayout inner = new LinearLayout(this);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        inner.setPadding(pad, pad, pad, dp(12));
-
-        boolean expanded = expandedApps.contains(pkg);
-        int on = 0;
+    private ListItemLayout hookEntry(String pkg, List<SavedHook> hooks) {
+        LinearLayout details = cardContent();
+        details.setPaddingRelative(dp(16), 0, dp(16), dp(12));
+        int enabled = 0;
         for (SavedHook hook : hooks) {
-            if (hook.enabled) {
-                on++;
-            }
+            if (hook.enabled) enabled++;
+            details.addView(hookBlock(hook));
         }
-
-        // A Button rather than a clickable TextView: a short synthetic tap is
-        // ignored by a plain TextView's click handling on this ROM.
-        MaterialButton header = tonalButton((expanded ? "▾  " : "▸  ")
-                + getString(R.string.hook_app_header, appLabel(pkg), on, hooks.size()), v -> {
-            if (expandedApps.contains(pkg)) {
-                expandedApps.remove(pkg);
-            } else {
-                expandedApps.add(pkg);
-            }
-            renderHooks();
-        });
-        header.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        header.setGravity(Gravity.START);
-        inner.addView(header);
-        inner.addView(caption(pkg));
-
-        if (expanded) {
-            for (SavedHook hook : hooks) {
-                inner.addView(hookBlock(hook));
-            }
-        }
-
-        card.addView(inner);
-        return card;
+        String supporting = pkg + "\n" + getString(R.string.hooks_enabled_count, enabled, hooks.size());
+        return drawer(hooksContent, appLabel(pkg), supporting, null, details, expandedApps, pkg);
     }
 
     private View hookBlock(SavedHook hook) {
@@ -1567,15 +1623,11 @@ public class MainActivity extends AppCompatActivity {
                 : hook.layer.toUpperCase(java.util.Locale.ROOT);
         block.addView(caption(layer + "  ·  "
                 + hook.body.toUpperCase(java.util.Locale.ROOT)));
-        TextView target = monoBlock(hook.target());
-        target.setTextAppearance(com.google.android.material.R.style
-                .TextAppearance_Material3_BodyMedium);
-        target.setTypeface(Typeface.MONOSPACE);
-        block.addView(target);
+        block.addView(emphasizedText(hook.target()));
+        block.addView(listSupportingText(statusLine(hook)));
         if (hook.effect != null && !hook.effect.isEmpty()) {
             block.addView(body(hook.effect));
         }
-        block.addView(caption(statusLine(hook)));
 
         LinearLayout actions = row();
         actions.addView(toggle(hook.enabled,
@@ -1785,7 +1837,9 @@ public class MainActivity extends AppCompatActivity {
         tv.setTextAppearance(com.google.android.material.R.style
                 .TextAppearance_Material3_DisplaySmall_Emphasized);
         tv.setAccessibilityHeading(true);
-        tv.setPadding(0, 0, 0, dp(12));
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setPaddingRelative(dp(20), dp(6), dp(20), dp(12));
         return tv;
     }
 
@@ -1827,6 +1881,16 @@ public class MainActivity extends AppCompatActivity {
         lp.topMargin = dp(6);
         tv.setLayoutParams(lp);
         return tv;
+    }
+
+    private TextView emphasizedText(String value) {
+        TextView text = monoBlock(value);
+        text.setTextColor(color(com.google.android.material.R.attr.colorOnSecondaryContainer));
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color(com.google.android.material.R.attr.colorSecondaryContainer));
+        background.setCornerRadius(dp(12));
+        text.setBackground(background);
+        return text;
     }
 
     private TextView caption(String value) {
@@ -1940,6 +2004,41 @@ public class MainActivity extends AppCompatActivity {
         entry.addView(card, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return entry;
+    }
+
+    private ListItemLayout drawer(LinearLayout list, String label, String supporting, View action,
+            LinearLayout details, Set<String> expandedItems, String key) {
+        LinearLayout trailing = new LinearLayout(this);
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        if (action != null) trailing.addView(action);
+        ImageView arrow = listIcon(R.drawable.ic_expand);
+        trailing.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        LinearLayout header = listRow(label, listSupportingText(supporting), 0, trailing);
+        TypedValue ripple = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        header.setBackgroundResource(ripple.resourceId);
+        header.setFocusable(true);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(header);
+        content.addView(details);
+        updateDrawer(header, arrow, details, expandedItems.contains(key));
+        header.setOnClickListener(v -> {
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                TransitionManager.beginDelayedTransition(list, new ChangeBounds().setDuration(220));
+            }
+            boolean expanded = expandedItems.add(key);
+            if (!expanded) expandedItems.remove(key);
+            updateDrawer(header, arrow, details, expanded);
+        });
+        return listEntry(content, null);
+    }
+
+    private void updateDrawer(View header, ImageView arrow, View details, boolean expanded) {
+        details.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        arrow.setRotation(expanded ? 180f : 0f);
+        header.setStateDescription(getString(expanded ? R.string.list_expanded : R.string.list_collapsed));
     }
 
     private LinearLayout listRow(String label, TextView supporting, int leadingIcon, View trailing) {

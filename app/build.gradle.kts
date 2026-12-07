@@ -123,6 +123,7 @@ dependencies {
     // The app's Views use the Material 3 Expressive AppCompat theme and widgets.
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("com.google.android.material:material:1.14.0")
+    implementation("androidx.viewpager2:viewpager2:1.1.0")
 
     // On-device smali disassembly and assembly. Pure Java, so it runs on ART -
     // apktool would not, its resource decoding shells out to a host-native aapt2.

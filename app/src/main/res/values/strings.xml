@@ -144,10 +144,10 @@
         <item quantity="one">%1$d SCRIPT</item>
         <item quantity="other">%1$d SCRIPTS</item>
     </plurals>
-    <string name="script_in">in %1$s</string>
+    <string name="action_run_script">Run %1$s</string>
     <string name="script_never_run">never run</string>
-    <string name="script_outcome_ok">ok  %1$s%2$s</string>
-    <string name="script_outcome_failed">FAILED  %1$s%2$s</string>
+    <string name="script_outcome_ok">Succeeded · %1$s</string>
+    <string name="script_outcome_failed">Failed · %1$s</string>
     <string name="script_no_output">(finished, no output)</string>
     <string name="toast_running_script">Running %1$s</string>
     <string name="dialog_delete_script_title">Delete %1$s?</string>
@@ -166,7 +166,7 @@
         <item quantity="one">%1$d APP</item>
         <item quantity="other">%1$d APPS</item>
     </plurals>
-    <string name="hook_app_header">%1$s   ·   %2$d of %3$d on</string>
+    <string name="hooks_enabled_count">%1$d/%2$d enabled</string>
     <string name="action_source">Source</string>
     <string name="action_native_details">Details</string>
     <string name="hook_layer_native">NATIVE</string>
