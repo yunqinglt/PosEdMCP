@@ -2,4 +2,5 @@
 <resources>
     <bool name="rootless_build">true</bool>
     <string name="rootless_badge" translatable="false">Rootless</string>
+    <string name="debug_badge" translatable="false">Debug</string>
 </resources>

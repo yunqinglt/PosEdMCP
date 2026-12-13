@@ -194,8 +194,9 @@ public class MainActivity extends AppCompatActivity {
         }
 
         MaterialToolbar toolbar = new MaterialToolbar(this);
-        if (getResources().getBoolean(R.bool.rootless_build)) {
-            addRootlessTitle(toolbar);
+        boolean rootless = getResources().getBoolean(R.bool.rootless_build);
+        if (rootless || BuildConfig.DIAGNOSTIC_BUILD) {
+            addBuildTitle(toolbar, rootless);
         } else {
             toolbar.setTitle(R.string.app_name);
         }
@@ -357,8 +358,7 @@ public class MainActivity extends AppCompatActivity {
         return 0;
     }
 
-    /** A passive build label beside the title, using the current theme palette. */
-    private void addRootlessTitle(MaterialToolbar toolbar) {
+    private void addBuildTitle(MaterialToolbar toolbar, boolean rootless) {
         LinearLayout heading = new LinearLayout(this);
         heading.setOrientation(LinearLayout.HORIZONTAL);
         heading.setGravity(Gravity.CENTER_VERTICAL);
@@ -372,24 +372,37 @@ public class MainActivity extends AppCompatActivity {
         heading.addView(name, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        if (rootless) {
+            addBuildBadge(heading, R.string.rootless_badge,
+                    com.google.android.material.R.attr.colorSecondaryContainer,
+                    com.google.android.material.R.attr.colorOnSecondaryContainer);
+        }
+        if (BuildConfig.DIAGNOSTIC_BUILD) {
+            addBuildBadge(heading, R.string.debug_badge,
+                    com.google.android.material.R.attr.colorTertiaryContainer,
+                    com.google.android.material.R.attr.colorOnTertiaryContainer);
+        }
+        toolbar.addView(heading, new androidx.appcompat.widget.Toolbar.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+    }
+
+    private void addBuildBadge(LinearLayout heading, int label, int background, int foreground) {
         TextView badge = new TextView(this);
-        badge.setText(R.string.rootless_badge);
+        badge.setText(label);
         badge.setTextAppearance(com.google.android.material.R.style
                 .TextAppearance_Material3_LabelMedium);
         badge.setSingleLine(true);
         badge.setPadding(dp(10), dp(3), dp(10), dp(3));
-        badge.setTextColor(color(com.google.android.material.R.attr.colorOnSecondaryContainer));
+        badge.setTextColor(color(foreground));
         GradientDrawable pill = new GradientDrawable();
-        pill.setColor(color(com.google.android.material.R.attr.colorSecondaryContainer));
+        pill.setColor(color(background));
         pill.setCornerRadius(dp(100));
         badge.setBackground(pill);
         LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         badgeParams.setMarginStart(dp(8));
         heading.addView(badge, badgeParams);
-        toolbar.addView(heading, new androidx.appcompat.widget.Toolbar.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.START | Gravity.CENTER_VERTICAL));
     }
 
     @Override
@@ -829,7 +842,8 @@ public class MainActivity extends AppCompatActivity {
         aboutContent.addView(section(getString(R.string.section_app_settings)));
         addEntries(aboutContent,
                 settingsEntry(R.string.special_settings, null, 0, this::showSpecialSettings),
-                settingsEntry(R.string.export_logs, null, 0, this::exportLogs));
+                settingsEntry(BuildConfig.DIAGNOSTIC_BUILD ? R.string.export_debug_logs : R.string.export_logs,
+                        null, 0, this::exportLogs));
 
         aboutContent.addView(section(getString(R.string.section_tools)));
         aboutContent.addView(toolsCard());

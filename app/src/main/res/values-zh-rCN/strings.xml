@@ -311,8 +311,9 @@
     <string name="special_deploy_athena_blurb">ColorOS：保护 Deploy，拦截雅典娜后台强停，并避免 Hans 冻结进程、网络和 Binder 调用。其他应用和用户主动强停不受影响。与奈何桥自身保护开关独立，需要系统框架作用域；ROM 接口不匹配会报告钩子失败。</string>
     <string name="special_deploy_powerkeeper_blurb">HyperOS：让已知后台清理原因的强停跳过 Deploy 及其子进程。其他应用和用户主动强停不受影响。与奈何桥自身保护开关独立，需要系统框架作用域。</string>
     <string name="export_logs">导出诊断日志…</string>
+    <string name="export_debug_logs">导出调试诊断…</string>
     <string name="logs_collecting">正在收集诊断日志…</string>
-    <string name="logs_saved">诊断 ZIP 已保存，分享前请检查日志内容。</string>
+    <string name="logs_saved">诊断 ZIP 已保存，分享前请检查其中的内容。</string>
     <string name="logs_failed">日志导出失败：%1$s</string>
     <string name="scope_policy_title">作用域应用策略</string>
     <string name="scope_policy_body">适用于模块作用域内第三方应用的内置钩子，独立于「钩子」库。保存后重启目标应用生效；系统应用和系统框架不启用这些策略。</string>

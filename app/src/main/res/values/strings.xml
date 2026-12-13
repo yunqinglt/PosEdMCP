@@ -306,8 +306,9 @@ Once it is on, it can be paused here at any time but not deleted - and the rescu
     <string name="special_deploy_athena_blurb">ColorOS: protect Deploy from Athena cleanup and Hans background freezing of its process, network and Binder calls. Other apps and explicit user force-stop remain unaffected. Independent of the bridge protection switch; requires the system framework scope. ROM interface mismatches are reported as hook failures.</string>
     <string name="special_deploy_powerkeeper_blurb">HyperOS: exempt Deploy and its subprocesses from the known background-cleaner force-stop reasons. Other apps and explicit user force-stop remain unaffected. Independent of the bridge protection switch; requires the system framework scope.</string>
     <string name="export_logs">Export diagnostic logs…</string>
+    <string name="export_debug_logs">Export debug diagnostics…</string>
     <string name="logs_collecting">Collecting diagnostic logs…</string>
-    <string name="logs_saved">Diagnostic ZIP saved. Review log messages before sharing.</string>
+    <string name="logs_saved">Diagnostic ZIP saved. Review its contents before sharing.</string>
     <string name="logs_failed">Could not export logs: %1$s</string>
     <string name="scope_policy_title">SCOPED APP POLICIES</string>
     <string name="scope_policy_body">Built-in hooks for third-party apps in the module scope. These are separate from your Hooks library. Save, then restart the affected apps. System apps and the system framework are excluded.</string>

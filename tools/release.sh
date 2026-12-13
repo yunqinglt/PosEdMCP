@@ -32,7 +32,7 @@ if [[ -z "${APP_VERSION}" || -z "${MODULE_VERSION}" ]]; then
 fi
 
 echo "==> building the apk"
-"${REPO_ROOT}/tools/gradle.sh" :app:assembleDebug
+"${REPO_ROOT}/tools/gradle.sh" :app:assembleDebug -Pposedmcp.distribution=true
 
 APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
 if [[ ! -f "${APK_SRC}" ]]; then

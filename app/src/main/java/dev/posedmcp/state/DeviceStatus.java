@@ -5,6 +5,8 @@ import android.os.Build;
 import org.json.JSONObject;
 
 import dev.posedmcp.Logx;
+import dev.posedmcp.diagnostics.DebugTimeline;
+import dev.posedmcp.diagnostics.DebugTimeline.Event;
 import dev.posedmcp.root.RootShell;
 
 /**
@@ -23,7 +25,9 @@ public final class DeviceStatus {
 
     public static void probeRootAsync() {
         Thread t = new Thread(() -> {
+            DebugTimeline.record(Event.ROOT_PROBE_STARTED);
             boolean available = RootShell.isAvailable();
+            DebugTimeline.record(available ? Event.ROOT_PROBE_AVAILABLE : Event.ROOT_PROBE_UNAVAILABLE);
             if (available) {
                 Logx.i("root probe: available via " + RootShell.suPath());
             } else {
@@ -32,6 +36,22 @@ public final class DeviceStatus {
         }, "posedmcp-root-probe");
         t.setDaemon(true);
         t.start();
+    }
+
+    public static JSONObject rootProbeSummary() throws org.json.JSONException {
+        JSONObject cached = RootShell.permissionJson();
+        String status = switch (cached.optString("mode")) {
+            case "root" -> "AVAILABLE";
+            case "app" -> "NON_ROOT_ID";
+            case "unavailable" -> "EXECUTION_UNAVAILABLE";
+            default -> "NOT_PROBED";
+        };
+        JSONObject summary = new JSONObject()
+                .put("available", cached.opt("rootGranted"))
+                .put("status", status);
+        long checkedAt = cached.optLong("checkedAt");
+        if (checkedAt > 0) summary.put("timestamp", checkedAt);
+        return summary;
     }
 
     public static JSONObject toJson() {
