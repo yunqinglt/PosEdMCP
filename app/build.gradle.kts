@@ -2,6 +2,9 @@ plugins {
     id("com.android.application")
 }
 
+val distributionBuild = providers.gradleProperty("posedmcp.distribution")
+    .map { it.toBooleanStrict() }.orElse(false)
+
 abstract class PackageProjectLicense : DefaultTask() {
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
@@ -31,6 +34,7 @@ android {
         targetSdk = 36
         versionCode = 26
         versionName = "1.1.11"
+        buildConfigField("boolean", "DIAGNOSTIC_BUILD", "false")
 
         // Only the ABI the module is used on. The library is small, but the APK
         // is loaded into every scoped process, so there is no reason to carry
@@ -70,6 +74,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            buildConfigField("boolean", "DIAGNOSTIC_BUILD", (!distributionBuild.get()).toString())
         }
     }
 

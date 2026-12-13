@@ -25,6 +25,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import dev.posedmcp.Logx;
+import dev.posedmcp.diagnostics.DebugTimeline;
+import dev.posedmcp.diagnostics.DebugTimeline.Event;
 import dev.posedmcp.state.EventStore;
 import dev.posedmcp.state.HookRecordStore;
 import dev.posedmcp.state.SavedHook;
@@ -369,6 +371,7 @@ public final class BridgeServer {
                         && trustDecider != null
                         && trustDecider.isTrusted(pkg);
                 if (!mayConnect) {
+                    DebugTimeline.sampleBridge(Event.BRIDGE_PEER_REJECTED);
                     Logx.w("bridge peer rejected (role=" + role + ", pkg=" + pkg + ")");
                     Wire.writeJson(out, err("unauthorized"));
                     return;
@@ -406,6 +409,8 @@ public final class BridgeServer {
 
             events.add(key, "peer.connected", new JSONObject().put("role", role).put("pkg", pkg),
                     System.currentTimeMillis());
+            DebugTimeline.sampleBridge(Wire.ROLE_SYSTEM.equals(role)
+                    ? Event.BRIDGE_SYSTEM_CONNECTED : Event.BRIDGE_APP_CONNECTED);
             Logx.i("bridge peer connected: " + key);
 
             if (peerListener != null) {
@@ -427,11 +432,16 @@ public final class BridgeServer {
 
             readLoop(peer, in);
         } catch (Throwable t) {
+            if (peer == null && t instanceof java.net.SocketTimeoutException) {
+                DebugTimeline.sampleBridge(Event.BRIDGE_HANDSHAKE_TIMED_OUT);
+            }
             Logx.w("bridge peer ended: " + t);
         } finally {
             if (peer != null) {
                 peers.remove(peer.key, peer);
                 peer.close();
+                DebugTimeline.sampleBridge(Wire.ROLE_SYSTEM.equals(peer.role)
+                        ? Event.BRIDGE_SYSTEM_DISCONNECTED : Event.BRIDGE_APP_DISCONNECTED);
                 try {
                     events.add(peer.key, "peer.disconnected",
                             new JSONObject().put("role", peer.role),
@@ -553,6 +563,7 @@ public final class BridgeServer {
         for (Peer peer : peers.values()) {
             if (!peer.modern || peer.closed) continue;
             if (now - peer.lastHeartbeat >= 25_000L) {
+                DebugTimeline.sampleBridge(Event.BRIDGE_HEARTBEAT_TIMED_OUT);
                 Logx.w("bridge heartbeat timed out: " + peer.key);
                 peer.close();
             } else {

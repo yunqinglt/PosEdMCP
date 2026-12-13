@@ -20,8 +20,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 import dev.posedmcp.a11y.AccessibilityBridge;
+import dev.posedmcp.diagnostics.DebugTimeline;
+import dev.posedmcp.diagnostics.DebugTimeline.Event;
 import dev.posedmcp.ipc.BridgeCredentials;
 import dev.posedmcp.ipc.BridgeServer;
+import dev.posedmcp.ipc.Wire;
 import dev.posedmcp.mcp.McpServer;
 import dev.posedmcp.mcp.SessionServer;
 import dev.posedmcp.mcp.McpTool;
@@ -123,6 +126,7 @@ public final class McpService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        DebugTimeline.record(Event.SERVICE_CREATED);
         instance = this;
         prefs = Prefs.of(this);
         // The platform's hidden APIs are what the system-side features are built
@@ -234,6 +238,7 @@ public final class McpService extends Service {
         }
 
         startForegroundNow();
+        DebugTimeline.record(Event.FOREGROUND_ENTERED);
         startServers();
         return START_STICKY;
     }
@@ -253,6 +258,7 @@ public final class McpService extends Service {
             updateNotification();
             return;
         }
+        DebugTimeline.record(Event.SERVICE_STARTING);
         try {
             // Before anything arms a hook: a countermeasure whose script changed in
             // this build has to be re-read before some process gets the old one.
@@ -272,6 +278,7 @@ public final class McpService extends Service {
             bridge = new BridgeServer(prefs.bridgePort(), prefs.bridgeToken(), events, hookRecords,
                     this::trustPeer, this::onPeerReady);
             bridge.start();
+            DebugTimeline.record(Event.BRIDGE_LISTENING);
 
             Capabilities caps = new Capabilities(this, bridge);
             capabilities = caps;
@@ -279,10 +286,13 @@ public final class McpService extends Service {
                     ProbeStore.instance());
             mcp = new McpServer(this, prefs, tools, events);
             mcp.start();
+            DebugTimeline.record(Event.MCP_LISTENING);
             session = new SessionServer(this, prefs, tools);
             session.start();
+            DebugTimeline.record(Event.SESSION_LISTENING);
 
             started.set(true);
+            DebugTimeline.record(Event.SERVICE_READY);
             // Runs 'su -c id' once, now, so no agent-triggered call can reach
             // root outside the confirmation gate.
             DeviceStatus.probeRootAsync();
@@ -292,6 +302,7 @@ public final class McpService extends Service {
 
             Logx.i("service started: MCP on " + prefs.mcpPort() + ", bridge on " + prefs.bridgePort());
         } catch (Throwable t) {
+            DebugTimeline.record(Event.SERVICE_START_FAILED);
             Logx.e("failed to start servers", t);
             shutdown();
         }
@@ -299,7 +310,7 @@ public final class McpService extends Service {
     }
 
     private synchronized void shutdown() {
-        started.set(false);
+        boolean wasRunning = started.getAndSet(false);
         handler.removeCallbacks(handoffTicker);
         if (session != null) {
             session.close();
@@ -321,6 +332,7 @@ public final class McpService extends Service {
         bridge = null;
         tools = null;
         AccessibilityBridge.setEventSink(null);
+        if (wasRunning) DebugTimeline.record(Event.SERVICE_STOPPED);
         Logx.i("service stopped");
     }
 
@@ -494,26 +506,13 @@ public final class McpService extends Service {
         return bridge == null ? 0 : bridge.connectedKeys().size();
     }
 
-    /** Read-only snapshots for a user-requested export, with a total deadline. */
-    public org.json.JSONArray diagnosticPeers() {
-        org.json.JSONArray out = new org.json.JSONArray();
+    /** Connection counts for a user-requested export. */
+    public JSONObject diagnosticBridgeStatus() throws org.json.JSONException {
         BridgeServer server = bridge;
-        if (server == null) return out;
-        long deadline = android.os.SystemClock.elapsedRealtime() + 6000;
-        for (String key : server.connectedKeys()) {
-            JSONObject entry = new JSONObject();
-            try {
-                entry.put("process", key);
-                long remaining = deadline - android.os.SystemClock.elapsedRealtime();
-                if (remaining <= 0) entry.put("error", "diagnostic deadline reached");
-                else entry.put("status", server.request(key, "diagnostics", new JSONObject(),
-                        Math.min(remaining, 750L)));
-            } catch (Exception e) {
-                try { entry.put("error", e.toString()); } catch (Exception ignored) {}
-            }
-            out.put(entry);
-        }
-        return out;
+        List<String> keys = server == null ? Collections.emptyList() : server.connectedKeys();
+        boolean systemConnected = keys.contains(Wire.ROLE_SYSTEM);
+        return new JSONObject().put("systemConnected", systemConnected)
+                .put("appProcessCount", keys.size() - (systemConnected ? 1 : 0));
     }
 
     public boolean systemBridgeConnected() {

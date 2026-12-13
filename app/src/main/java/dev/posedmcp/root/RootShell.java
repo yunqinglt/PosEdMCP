@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import dev.posedmcp.Logx;
 
@@ -30,6 +31,7 @@ public final class RootShell {
 
     /** Cap on each captured stream, so one runaway command cannot exhaust memory. */
     public static final int MAX_STREAM_BYTES = 1 << 20;
+    private static final Pattern ROOT_IDENTITY = Pattern.compile("^uid=0(?=\\(|\\s|$)");
 
     private static volatile String suPath;
     private static volatile String lastProbeError;
@@ -84,24 +86,39 @@ public final class RootShell {
         return "su";
     }
 
-    /** True when {@code su} actually hands back uid 0. */
-    public static boolean isAvailable() {
+    public enum ProbeStatus {
+        AVAILABLE, TIMED_OUT, EXECUTION_UNAVAILABLE, NONZERO_EXIT, NON_ROOT_ID, PROBE_ERROR
+    }
+
+    /** Runs the service-start probe and reports its outcome without exposing command output. */
+    public static ProbeStatus probe() {
         try {
             Result r = execRaw("id", 15_000L);
-            boolean ok = r.stdout.contains("uid=0");
-            if (!ok) {
+            ProbeStatus result = probeStatus(r);
+            if (result != ProbeStatus.AVAILABLE) {
                 lastProbeError = "exit=" + r.exitCode
                         + " stdout=[" + trim(r.stdout) + "] stderr=[" + trim(r.stderr) + "]";
                 Logx.w("root probe failed: " + lastProbeError);
             } else {
                 lastProbeError = null;
             }
-            return ok;
+            return result;
         } catch (Throwable t) {
             lastProbeError = String.valueOf(t);
             Logx.w("root probe threw: " + t);
-            return false;
+            return ProbeStatus.PROBE_ERROR;
         }
+    }
+
+    static ProbeStatus probeStatus(Result result) {
+        if (isSuccessfulRootProbe(result)) return ProbeStatus.AVAILABLE;
+        if (result.timedOut) return ProbeStatus.TIMED_OUT;
+        if (result.exitCode == -1) return ProbeStatus.EXECUTION_UNAVAILABLE;
+        return result.exitCode == 0 ? ProbeStatus.NON_ROOT_ID : ProbeStatus.NONZERO_EXIT;
+    }
+
+    static boolean isSuccessfulRootProbe(Result result) {
+        return result.ok() && ROOT_IDENTITY.matcher(result.stdout.trim()).find();
     }
 
     private static String trim(String value) {
@@ -115,11 +132,7 @@ public final class RootShell {
     /**
      * What this process can actually see, for when {@code su} is missing.
      *
-     * <p>Root managers that use an allow-list (Magisk's SuList, KernelSU's
-     * manager) hide {@code su} from every process not on the list, so an app can
-     * be rooted and still get "No such file or directory". Reporting the view
-     * from inside the app process is the only way to tell that apart from a
-     * device that simply is not rooted.
+     * <p>Reports the paths visible to the calling process and the last probe error.
      */
     public static JSONObject diagnostics() {
         JSONObject o = new JSONObject();
@@ -158,10 +171,7 @@ public final class RootShell {
             pb.redirectErrorStream(false);
             process = pb.start();
         } catch (Throwable t) {
-            return new Result(command, -1, "", "could not run "
-                    + suPath() + ": " + t
-                    + "\nIf this device is rooted, the root manager is probably hiding"
-                    + " su from apps (Magisk SuList mode, or an equivalent allow list).",
+            return new Result(command, -1, "", "could not run " + suPath() + ": " + t,
                     false, System.currentTimeMillis() - started);
         }
 

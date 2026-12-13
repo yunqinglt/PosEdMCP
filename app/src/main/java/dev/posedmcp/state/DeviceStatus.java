@@ -5,6 +5,8 @@ import android.os.Build;
 import org.json.JSONObject;
 
 import dev.posedmcp.Logx;
+import dev.posedmcp.diagnostics.DebugTimeline;
+import dev.posedmcp.diagnostics.DebugTimeline.Event;
 import dev.posedmcp.root.RootShell;
 
 /**
@@ -18,28 +20,45 @@ import dev.posedmcp.root.RootShell;
  */
 public final class DeviceStatus {
 
-    private static volatile Boolean rootAvailable;
-    private static volatile long probedAt;
+    private record RootProbe(RootShell.ProbeStatus status, long timestamp) {
+        boolean available() { return status == RootShell.ProbeStatus.AVAILABLE; }
+    }
+    private static volatile RootProbe rootProbe;
 
     private DeviceStatus() {
     }
 
     public static void probeRootAsync() {
         Thread t = new Thread(() -> {
-            boolean available = RootShell.isAvailable();
-            rootAvailable = available;
-            probedAt = System.currentTimeMillis();
-            if (available) {
+            DebugTimeline.record(Event.ROOT_PROBE_STARTED);
+            RootShell.ProbeStatus status = RootShell.probe();
+            rootProbe = new RootProbe(status, System.currentTimeMillis());
+            DebugTimeline.record(switch (status) {
+                case AVAILABLE -> Event.ROOT_PROBE_AVAILABLE;
+                case TIMED_OUT -> Event.ROOT_PROBE_TIMED_OUT;
+                default -> Event.ROOT_PROBE_UNAVAILABLE;
+            });
+            if (status == RootShell.ProbeStatus.AVAILABLE) {
                 Logx.i("root probe: available via " + RootShell.suPath());
             } else {
-                Logx.w("root probe: unavailable via " + RootShell.suPath()
-                        + ". Most common cause: the root manager hides su from apps"
-                        + " (Magisk SuList / \"hide\" mode). Add PosEdMCP to the allow list"
-                        + " or turn that mode off, then restart the service.");
+                Logx.w("root probe: unavailable via " + RootShell.suPath());
             }
         }, "posedmcp-root-probe");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** The last probe result, or null while no probe has finished. */
+    public static Boolean rootAvailable() {
+        RootProbe probe = rootProbe;
+        return probe == null ? null : probe.available();
+    }
+
+    public static JSONObject rootProbeSummary() throws org.json.JSONException {
+        RootProbe probe = rootProbe;
+        return probe == null ? new JSONObject().put("available", JSONObject.NULL).put("status", "NOT_PROBED")
+                : new JSONObject().put("available", probe.available()).put("status", probe.status().name())
+                        .put("timestamp", probe.timestamp());
     }
 
     public static JSONObject toJson() {
@@ -54,10 +73,10 @@ public final class DeviceStatus {
             o.put("supportedAbis", String.join(",", Build.SUPPORTED_ABIS));
             o.put("buildId", Build.DISPLAY);
 
-            Boolean root = rootAvailable;
-            o.put("rootAvailable", root == null ? JSONObject.NULL : root);
-            if (root != null) {
-                o.put("rootProbedAt", probedAt);
+            RootProbe probe = rootProbe;
+            o.put("rootAvailable", probe == null ? JSONObject.NULL : probe.available());
+            if (probe != null) {
+                o.put("rootProbedAt", probe.timestamp());
             }
             o.put("suPath", RootShell.suPath());
         } catch (Throwable ignored) {
@@ -68,7 +87,7 @@ public final class DeviceStatus {
     public static JSONObject rootJson() {
         JSONObject o = new JSONObject();
         try {
-            Boolean root = rootAvailable;
+            Boolean root = rootAvailable();
             o.put("available", root == null ? JSONObject.NULL : root);
             o.put("suPath", RootShell.suPath());
             o.put("note", "Probed once when the MCP service started. Individual commands are"

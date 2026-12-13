@@ -32,6 +32,7 @@ From a computer over USB, run `adb forward tcp:8765 tcp:8765` and use the same U
 - Keep the token private. LAN mode uses HTTP, so enable it only on a trusted network.
 - The Rootless build supports accessibility control. Root commands require root access and normally prompt for every command. Hand-off mode temporarily approves privileged actions on your behalf.
 - If the endpoint stops responding in the background, check the accessibility binding and your ROM's battery settings. See the [release notes](docs/RELEASE_1.1.11.md) for verification details.
+- To report a crash in PosEdMCP or an app in its scope, follow the [diagnostic collection guide](docs/DIAGNOSTICS.md).
 
 ## Star history
 
