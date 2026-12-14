@@ -44,6 +44,20 @@ public final class LibXposedHookApi implements HookApi {
 
     private static final Params PARAM_ADAPTER_WARMUP = new Params(null);
 
+    static {
+        // Force the adapter's methods through verification while no hook is
+        // active. ScopeConcealment hides dev.posedmcp.* from ClassLoader lookups;
+        // if ART verified this class lazily on the first hooked call, that
+        // verification could ask for one of our own hidden classes and get a
+        // ClassNotFoundException instead - a crash inside class linking, in
+        // someone else's process. The classic backend already warms its adapter;
+        // this is the same precaution for the modern one.
+        try {
+            PARAM_ADAPTER_WARMUP.args();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static final Unhook NOOP = new Unhook() {
         @Override public void unhook() {}
         @Override public boolean isActive() { return false; }
@@ -159,11 +173,15 @@ public final class LibXposedHookApi implements HookApi {
     private Unhook install(Executable target, Callback callback) {
         try {
             if (target instanceof Method) HookVisibility.note((Method) target);
+            XposedInterface.Hooker hooker = chain -> intercept(chain, callback);
+            // Materialise the lambda class before the hook can be entered, so
+            // its verification cannot re-enter a hook this module just placed.
+            hooker.hashCode();
             HookHandle handle = framework.hook(target)
                     // Preserve intentional setThrowable outcomes. Callback bugs
                     // are caught locally by intercept(), independently of them.
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
-                    .intercept(chain -> intercept(chain, callback));
+                    .intercept(hooker);
             return handle::unhook;
         } catch (Throwable t) {
             // Reported rather than swallowed: a hook that silently failed to

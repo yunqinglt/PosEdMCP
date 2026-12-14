@@ -127,6 +127,9 @@ public final class EnvironmentConcealmentRegression {
         check(new String(stdout(hooks, oversized).readAllBytes(), StandardCharsets.UTF_8)
                 .equals(longRecord), "oversized continuation is not mistaken for a new record");
         call("ExtendedConcealment", "configure", toggle, LOADER, false);
+        // Base concealment now owns the environment views too; switching the
+        // extended layer off alone must not be expected to restore PATH.
+        call("ScopeConcealment", "configure", toggle, LOADER, false);
         p = param(null, path, "PATH"); named.after(p);
         check(p.result == path, "disable restores PATH");
         Child disabled = new Child(mountLine);

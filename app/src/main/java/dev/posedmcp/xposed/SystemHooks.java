@@ -197,19 +197,24 @@ public final class SystemHooks {
     }
 
     private static void registerScreenReceiverWhenReady(int attempt) {
-        if (systemContext != null) {
-            registerScreenReceiver();
-            return;
+        if (systemContext == null) {
+            systemContext = systemContext();
         }
-        systemContext = systemContext();
-        if (systemContext != null) {
-            registerScreenReceiver();
+        if (systemContext != null && registerScreenReceiver()) {
             return;
         }
         if (attempt >= 12) {
-            Logx.w("no system context after " + attempt + " attempts; screen events unavailable");
+            Logx.w(systemContext == null
+                    ? "no system context after " + attempt + " attempts; screen events unavailable"
+                    : "screen receiver still unavailable after " + attempt
+                            + " attempts; screen events unavailable");
             return;
         }
+        // On Android 15+ system_server starts loading packages before it has
+        // published its ActivityManager binder. registerReceiver then throws
+        // on a null IActivityManager; waiting for the Context alone never
+        // retried that, so one early attempt disabled screen events for the
+        // rest of the boot.
         Thread t = new Thread(() -> {
             try {
                 Thread.sleep(5_000L);
@@ -396,11 +401,11 @@ public final class SystemHooks {
     // Screen state
     // =====================================================================
 
-    private static void registerScreenReceiver() {
+    private static boolean registerScreenReceiver() {
         Context ctx = systemContext;
         if (ctx == null) {
             Logx.w("no system context; screen events will not be reported");
-            return;
+            return false;
         }        screenOn = isInteractive(ctx);
 
         BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -434,8 +439,10 @@ public final class SystemHooks {
         filter.addAction(Intent.ACTION_USER_PRESENT);
         try {
             ctx.registerReceiver(receiver, filter, null, new Handler(Looper.getMainLooper()));
+            return true;
         } catch (Throwable t) {
             Logx.w("could not register screen receiver: " + t);
+            return false;
         }
     }
 

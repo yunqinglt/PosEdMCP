@@ -84,14 +84,21 @@ final class MountViews {
 
     private static boolean source(String value) {
         return value.equals("magisk") || value.equals("lsposed") || value.equals("lspd")
-                || value.equals("zygisk") || artifact(value);
+                || value.equals("zygisk") || value.equals("ksu") || value.equals("kernelsu")
+                || value.equals("apatch") || value.equals("riru") || artifact(value);
     }
 
     static boolean artifact(String path) {
         // Keep this boundary list in sync with mount_command.h. /adb/modules
         // is a filesystem-relative root reported by mountinfo on this device.
         return rootPath(path) || below(path, "/data/adb/lspd") || below(path, "/data/adb/lsposed")
+                || below(path, "/data/adb/ksu") || below(path, "/data/adb/ksud")
+                || below(path, "/data/adb/ap") || below(path, "/data/adb/apatch")
                 || below(path, "/data/adb/modules/zygisk_lsposed")
+                || below(path, "/data/adb/modules/riru_lsposed")
+                || below(path, "/data/adb/modules/zygisk_shamiko")
+                || below(path, "/data/adb/modules/riru_shamiko")
+                || below(path, "/data/adb/modules/shamiko")
                 || below(path, "/adb/modules/zygisk_lsposed");
     }
 

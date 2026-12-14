@@ -32,8 +32,8 @@ android {
         applicationId = "dev.posedmcp"
         minSdk = 31
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.1.11"
+        versionCode = 27
+        versionName = "1.1.12"
         buildConfigField("boolean", "DIAGNOSTIC_BUILD", "false")
 
         // Only the ABI the module is used on. The library is small, but the APK

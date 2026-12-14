@@ -93,7 +93,7 @@ public final class BridgeCredentials {
     }
 
     /** Write-then-rename, so a reader never sees a half-written file. */
-    private static void writeAtomically(File target, String content) {
+    private static synchronized void writeAtomically(File target, String content) {
         File temp = new File(target.getParentFile(), target.getName() + ".tmp");
         try (FileOutputStream out = new FileOutputStream(temp)) {
             out.write(content.getBytes(StandardCharsets.UTF_8));

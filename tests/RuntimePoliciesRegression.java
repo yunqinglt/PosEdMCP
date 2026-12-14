@@ -80,14 +80,14 @@ public final class RuntimePoliciesRegression {
         Framework.adoptLibXposed(loader -> hooks, "fixture");
         callStatic("dev.posedmcp.xposed.ScopeConcealment", "configure",
                 new Class<?>[]{ClassLoader.class, boolean.class}, RuntimePoliciesRegression.class.getClassLoader(), true);
-        check(hooks.callbacks.size() == 11, "register internal hook families");
+        check(hooks.callbacks.size() == 22, "register internal hook families");
         check(Class.forName("dev.posedmcp.xposed.HookRegistry") != null, "no registry dependency on policy calls");
         HookApi.Callback lookup = hooks.callbacks.get("java.lang.ClassLoader#loadClass");
-        Param p = new Param(new ClassLoader(){}, null, "dev.posedmcp.HiddenApi");
+        Param p = new Param(new ClassLoader(null){}, null, "dev.posedmcp.HiddenApi");
         lookup.before(p); check(p.thrown instanceof ClassNotFoundException, "hide module class lookup");
         Param own = new Param(RuntimePoliciesRegression.class.getClassLoader(), null, "dev.posedmcp.HiddenApi");
         lookup.before(own); check(own.thrown == null, "retain module loader access");
-        Param ordinary = new Param(new ClassLoader(){}, null, "example.app.MainActivity");
+        Param ordinary = new Param(new ClassLoader(null){}, null, "example.app.MainActivity");
         lookup.before(ordinary); check(ordinary.thrown == null, "ordinary class unchanged");
         Param trace = new Param(null, "de.robv.android.xposed.XposedBridge");
         hooks.callbacks.get("java.lang.StackTraceElement#getClassName").after(trace);
@@ -111,9 +111,37 @@ public final class RuntimePoliciesRegression {
                         "android.os.Handler.dispatchMessage(Handler.java:42)"), "stack representation retains line semantics");
             }
         }
-        Param zygoteClass = new Param(new ClassLoader(){}, null, "com.android.internal.os.ZygoteInit");
+        Param zygoteClass = new Param(new ClassLoader(null){}, null, "com.android.internal.os.ZygoteInit");
         lookup.before(zygoteClass);
         check(zygoteClass.thrown == null, "Zygote stack rule never hides a platform class lookup");
+        HookApi.Callback forName = hooks.callbacks.get("java.lang.Class#forName");
+        Param foreignName = new Param(null, null, "dev.posedmcp.HiddenApi", false,
+                new ClassLoader(null){});
+        forName.before(foreignName);
+        check(foreignName.thrown instanceof ClassNotFoundException, "three-argument Class.forName hides module");
+        Param ownName = new Param(null, null, "dev.posedmcp.HiddenApi", false,
+                RuntimePoliciesRegression.class.getClassLoader());
+        forName.before(ownName);
+        check(ownName.thrown == null, "Class.forName from the module loader stays visible");
+        Thread hiddenThread = new Thread(() -> { }, "posedmcp-regression");
+        Param hiddenName = new Param(hiddenThread, hiddenThread.getName());
+        hooks.callbacks.get("java.lang.Thread#getName").after(hiddenName);
+        check(hiddenName.result.equals("Thread-" + hiddenThread.getId()), "module thread name replaced");
+        Thread ordinaryThread = new Thread(() -> { }, "app-pool");
+        Param ordinaryName = new Param(ordinaryThread, ordinaryThread.getName());
+        hooks.callbacks.get("java.lang.Thread#getName").after(ordinaryName);
+        check(ordinaryName.result.equals("app-pool"), "application thread name preserved");
+        Map<Thread, StackTraceElement[]> traces = new LinkedHashMap<>();
+        traces.put(hiddenThread, new StackTraceElement[]{
+                new StackTraceElement("dev.posedmcp.xposed.AppHost", "install", "AppHost.java", 1)});
+        traces.put(ordinaryThread, new StackTraceElement[]{
+                new StackTraceElement("example.app.Main", "run", "Main.java", 1)});
+        Param snapshot = new Param(null, traces);
+        hooks.callbacks.get("java.lang.Thread#getAllStackTraces").after(snapshot);
+        check(snapshot.result instanceof Map<?, ?>
+                && ((Map<?, ?>) snapshot.result).size() == 1
+                && ((Map<?, ?>) snapshot.result).containsKey(ordinaryThread),
+                "module threads removed from getAllStackTraces");
         check(!(Boolean)callStatic("dev.posedmcp.xposed.ScopeConcealment", "hiddenStackClass",
                 new Class<?>[]{String.class}, "LSPHooker_Helper"), "unrelated similarly named class preserved");
         Param ownMethod = new Param(new StackTraceElement("example.app.Crash", "handleHookedMethod", "Own.java", 1),
@@ -162,7 +190,7 @@ public final class RuntimePoliciesRegression {
         check(otherReader.result.equals(hidden), "never rewrite unrelated text readers");
         callStatic("dev.posedmcp.xposed.ScopeConcealment", "configure",
                 new Class<?>[]{ClassLoader.class, boolean.class}, RuntimePoliciesRegression.class.getClassLoader(), false);
-        Param off = new Param(new ClassLoader(){}, null, "dev.posedmcp.HiddenApi");
+        Param off = new Param(new ClassLoader(null){}, null, "dev.posedmcp.HiddenApi");
         lookup.before(off); check(off.thrown == null, "disable takes effect");
         Param offStack = new Param(new StackTraceElement("com.android.internal.os.ZygoteInit", "main", "ZygoteInit.java", 1), "main");
         hooks.callbacks.get("java.lang.StackTraceElement#getMethodName").after(offStack);
