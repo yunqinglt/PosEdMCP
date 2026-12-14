@@ -1,6 +1,7 @@
 package dev.posedmcp.xposed;
 
 import android.content.Context;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -45,8 +46,10 @@ public final class AppHost {
 
     private static volatile BridgeClient client;
     private static final Object BOOTSTRAP_LOCK = new Object();
-    private static volatile boolean builtinScopeKnown;
-    private static volatile boolean builtinScopeAllowed;
+    /** What the framework said this package is, before an Application exists. */
+    private static volatile Boolean declaredSystemApp;
+    /** The library that arrived with the credentials, waiting for a Context. */
+    private static volatile String pendingLibrary;
 
     private AppHost() {
     }
@@ -87,9 +90,8 @@ public final class AppHost {
         }
         dev.posedmcp.HiddenApi.exempt();
         if (applicationInfo != null) {
-            builtinScopeAllowed = (applicationInfo.flags
-                    & android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0;
-            builtinScopeKnown = true;
+            declaredSystemApp = (applicationInfo.flags
+                    & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
         }
         BridgeAuth.setOnResolved(values -> {
             synchronized (BOOTSTRAP_LOCK) {
@@ -97,38 +99,75 @@ public final class AppHost {
                 configureBuiltins(packageName, appClassLoader, values.get(
                         dev.posedmcp.state.RuntimePolicy.KEY));
                 String blob = values.get(HookMirror.KEY);
-                if (blob != null && ARMED_FROM_LIBRARY.compareAndSet(false, true)) {
-                    armFromLibrary(packageName, appClassLoader, blob);
-                }
+                if (blob != null) pendingLibrary = blob;
+                maybeArmFromLibrary(packageName, appClassLoader);
             }
         });
         // Framework preferences do not need an application Context or visibility
-        // of the module package, so use them before Application is constructed.
+        // of the module package, so they are tried first and need no hook at all.
         BridgeAuth.resolveFramework();
-        // attach precedes ContentProvider initialization and Application.onCreate.
-        // A bounded Binder lookup here gives startup hooks a chance before those
-        // calls; the network bridge remains fully asynchronous.
-        try {
-            Framework.hookApi(appClassLoader).hook(
-                    android.app.Application.class.getDeclaredMethod("attach", Context.class),
-                    new HookApi.Callback() {
-                        @Override public void after(HookApi.HookParam param) {
-                            if (param.throwable() == null && param.args()[0] instanceof Context) {
-                                Context base = (Context) param.args()[0];
-                                builtinScopeAllowed = (base.getApplicationInfo().flags
-                                        & android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0;
-                                builtinScopeKnown = true;
-                                BridgeAuth.resolveEarly(base);
-                            }
-                        }
-                    });
-        } catch (Throwable t) {
-            Logx.w("could not install attach-time bootstrap: " + t);
-        }
+        // The old path hooked Application.attach to get a Context early. That put
+        // one visible hook into every scoped process before the app had even
+        // started, and hardened apps (ijiami and friends) treat an unexpected
+        // hook as tampering and kill the process before its first screen. A short
+        // poll achieves the same bounded lookup without touching the application.
+        Thread bootstrap = new Thread(() -> bootstrapEarly(packageName, appClassLoader),
+                "posedmcp-bootstrap-" + packageName);
+        bootstrap.setDaemon(true);
+        bootstrap.start();
         Thread t = new Thread(() -> installBlocking(packageName, appClassLoader),
                 "posedmcp-apphost-" + packageName);
         t.setDaemon(true);
         t.start();
+    }
+
+    /**
+     * Waits for the Application without hooking it, then resolves credentials.
+     *
+     * <p>Bounded on purpose: if the app never exposes an Application (or the
+     * framework's snapshot already answered), the ordinary bridge connection
+     * still arms hooks a few milliseconds later. A missed early lookup is a
+     * delay, not a failure.
+     */
+    private static void bootstrapEarly(String packageName, ClassLoader appClassLoader) {
+        long deadline = SystemClock.elapsedRealtime() + 1_500L;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            Context base = currentApplication();
+            if (base != null) {
+                BridgeAuth.resolveEarly(base);
+                synchronized (BOOTSTRAP_LOCK) {
+                    maybeArmFromLibrary(packageName, appClassLoader);
+                }
+                return;
+            }
+            try {
+                Thread.sleep(50L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        Logx.i("no Application context within 1500ms in " + packageName
+                + "; the bridge will arm hooks when it connects");
+    }
+
+    /**
+     * Arms the mirrored library once a Context exists.
+     *
+     * <p>A Lua hook can ask for {@code app.context()}; running it before the
+     * Application exists would fail that hook and then mark the library as
+     * armed, so the retry from the bridge would never happen. Instead the blob
+     * waits here until the bootstrap thread has an Application, or until the
+     * ordinary bridge push delivers it again.
+     */
+    private static void maybeArmFromLibrary(String packageName, ClassLoader appClassLoader) {
+        String blob = pendingLibrary;
+        if (blob == null || currentApplication() == null) {
+            return;
+        }
+        if (ARMED_FROM_LIBRARY.compareAndSet(false, true)) {
+            armFromLibrary(packageName, appClassLoader, blob);
+        }
     }
 
     private static void installBlocking(String packageName, ClassLoader appClassLoader) {
@@ -235,16 +274,19 @@ public final class AppHost {
         // policy already obtained from the bootstrap snapshot during attach.
         if (raw == null) return;
         // Do not alter system apps or framework processes. The ordinary bridge
-        // and explicit user hooks still work in those scopes.
+        // and explicit user hooks still work in those scopes. Without the old
+        // attach hook the Application may still be null here, so the framework's
+        // declaration and this process's uid are the fallback answer.
+        Boolean declared = declaredSystemApp;
+        if (declared != null && declared) return;
         Context context = currentApplication();
-        if (android.os.Process.myUid() % 100000 < 10000) return;
-        if (context == null && (!builtinScopeKnown || !builtinScopeAllowed)) return;
         if (context != null && (context.getApplicationInfo().flags
                 & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) return;
+        if (context == null && android.os.Process.myUid() % 100000 < 10000) return;
         try {
             JSONObject policy = new JSONObject(raw);
             boolean conceal = policy.optBoolean("concealment", true);
-            ScopeConcealment.configure(loader, conceal);
+            ScopeConcealment.configure(loader, conceal, pkg);
             boolean extended = conceal && policy.optBoolean("concealment_extended", false)
                     && dev.posedmcp.state.PackageTargets.includes(policy.optJSONArray("concealment_extended_packages"), pkg);
             ExtendedConcealment.configure(loader, extended);

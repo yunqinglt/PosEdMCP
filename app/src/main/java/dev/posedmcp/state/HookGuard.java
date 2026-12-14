@@ -57,6 +57,9 @@ public final class HookGuard {
     /** This app's note that enabled system hooks exist. */
     public static final String MARKER_FILE = "system-hooks.json";
 
+    /** Serialises the note: several bridge threads re-arm hooks at once. */
+    private static final Object NOTE_LOCK = new Object();
+
     private HookGuard() {
     }
 
@@ -139,8 +142,10 @@ public final class HookGuard {
             return;
         }
         if (count <= 0) {
-            if (file.exists() && !file.delete()) {
-                Logx.w("could not remove " + file);
+            synchronized (NOTE_LOCK) {
+                if (file.exists() && !file.delete()) {
+                    Logx.w("could not remove " + file);
+                }
             }
             return;
         }
@@ -149,7 +154,23 @@ public final class HookGuard {
             note.put("package", SavedHook.SYSTEM_PACKAGE);
             note.put("count", count);
             note.put("updatedAt", System.currentTimeMillis());
-            writeAtomically(file, note + "\n");
+            String content = note + "\n";
+            synchronized (NOTE_LOCK) {
+                // Re-arming eleven hooks pushes eleven notes in a few
+                // milliseconds. They describe the same state; writing only the
+                // first one keeps an fsync storm off the target's startup path
+                // and keeps concurrent writers from renaming each other's temp.
+                if (file.isFile()) {
+                    try {
+                        if (new JSONObject(read(file)).optInt("count", -1) == count) {
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                        // An unreadable note is replaced; the guard only needs count.
+                    }
+                }
+                writeAtomically(file, content);
+            }
         } catch (Throwable t) {
             Logx.w("could not write " + file + ": " + t);
         }
@@ -224,6 +245,7 @@ public final class HookGuard {
         }
         if (!temp.renameTo(target)) {
             Logx.w("could not move " + temp + " into place");
+            temp.delete();
         }
     }
 }

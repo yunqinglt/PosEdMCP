@@ -71,7 +71,36 @@ length/lastModified 为 0，打开为 FileNotFoundException/native ENOENT，Java
 1.1.8 验证时 dex 路径钩子 3 个、Java 文件钩子 16 个均安装 0 失败；1.1.9 移除两个无必要的字段查询钩子，仅保留 Field.get。系统本身没有桥接 JAR，
 其 exists=false 不能单独当作本模块成功隐藏的证据；主机使用存在的模拟结果验证回调，原生命中计数也递增。
 
+## 本轮未发布改动（2026-12-13）
+
+针对 OnePlus 15 / ColorOS 17 / LSPosed 2.2.2 的反馈，先做了两件不扩大能力面的事：
+
+- **不再 hook `Application.attach`。** 每个作用域进程此前都会在启动最早期装一个钩子来拿 Context；
+  加固应用（如爱加密）会把意外钩子当成篡改并杀掉进程。现改为后台轮询
+  `ActivityThread.currentActivityThread().getApplication()`（最多 1500 ms），拿到 Context 后再做
+  Binder 引导；库内 Lua 钩子也改为等 Application 出现后再执行，避免 `app.context()` 失败一次就被
+  标记为已装载。桥连上后的普通下发链路不变。
+- **类查找隐藏只覆盖 `dev.posedmcp` / `dev.deploy` / `dev.display`。** `ClassLoader.loadClass`、
+  `findLoadedClass` 与 class 资源查找不再隐藏框架名，避免 LSPosed 自己懒加载模块类时被本模块的
+  规则打断（表现为宿主进程链接期崩溃）。框架名仍由堆栈、PackageManager、运行中进程/服务/任务、
+  `Class.forName(String,boolean,ClassLoader)`、maps 与文件入口隐藏。
+- **libxposed 后端补适配类预热**：安装任何钩子前先初始化 interceptor 与 `Params`，避免 ART 首次
+  验证回调类时重入 `loadClass` 并触发上面的隐藏规则。
+- 默认隐藏扩展到线程名、`Thread.getAllStackTraces`、`Thread/Throwable.getStackTrace`、
+  `System.getenv/getProperty`，并过滤 `ActivityManager` 的运行中进程/服务/任务列表。
+- 包/框架名单新增 KernelSU、APatch、Riru、Zygisk、Shamiko、LSPatch、SandHook 等管理器与组件；
+  maps/文件规则同步到 `/data/adb/ksu*`、`/data/adb/ap*`、`/data/adb/modules/{zygisk,riru,shamiko}*`。
+- 修复特殊设置里总开关关闭后子开关仍保留旧值的问题：关闭总开关会同时清掉 native 文件、扩展视图与
+  原生 mount 的保存值，避免下次重新打开总开关时实验性 native 钩子悄悄复活。
+- 修复多进程同时重挂钩子时 `system-hooks.json.tmp` 并发 rename 失败造成的日志风暴。
+
+边界不变：爱加密等加固应用的原生层可直接读 maps、枚举文件与检查方法入口，Java 层看不到的痕迹
+（LSPosed 自身的 `liblspd.so`、`XposedBridge.jar`、KSU 的 `/data/adb`）仍可能被它看到。遇到
+123 云盘这类应用，除本模块的 Java 隐藏外，还需在 LSPosed 打开「Xposed API 调用保护」，并让
+Shamiko / 隐藏应用列表把 Root 与框架管理器一并遮住；这不是本模块单独能保证的。
+
 ## 验证与边界
+
 
 主机执行生产回调与流过滤：包名边界、UID 混合结果、Binder slice 副本、原权限异常、
 开关、命令输出的字节/EOF、连续 maps 行、堆栈 Getter 和路径归一化均有回归。

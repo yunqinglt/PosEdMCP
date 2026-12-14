@@ -29,6 +29,7 @@ public final class PackageVisibilityRegression {
         public Entry getApplicationInfo(String name, int flags) { return null; }
         public Object getLaunchIntentForPackage(String name) { return null; }
         public boolean isPackageAvailable(String name) { return true; }
+        public int[] getPackageGids(String name) { return new int[]{1}; }
     }
     static HookApi.Callback callback(String name, Class<?>... signature) throws Exception {
         return (HookApi.Callback)invoke("PackageConcealment", "callback", new Class<?>[]{Method.class},
@@ -71,6 +72,10 @@ public final class PackageVisibilityRegression {
         callback("getLaunchIntentForPackage",String.class).before(launch); check(launch.result == null && launch.thrown == null, "launch probe returns null");
         RuntimePoliciesRegression.Param available = new RuntimePoliciesRegression.Param(null, true, "dev.deploy");
         callback("isPackageAvailable",String.class).before(available); check(Boolean.FALSE.equals(available.result), "availability probe false");
+        RuntimePoliciesRegression.Param gids = new RuntimePoliciesRegression.Param(null, new int[]{1,2}, "dev.deploy");
+        callback("getPackageGids",String.class).before(gids);
+        check(gids.result instanceof int[] && ((int[])gids.result).length == 0,
+                "gid lookup reports an empty array, not a null to dereference");
         RuntimePoliciesRegression.Param denied = new RuntimePoliciesRegression.Param(null, original, 0);
         denied.thrown = new SecurityException("permission");
         callback("getInstalledPackages",int.class).after(denied);

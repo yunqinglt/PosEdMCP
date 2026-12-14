@@ -1,6 +1,19 @@
 # PosEdMCP 开发记忆
 
-更新：2026-11-09。用户长期使用反馈，后续开发需延续。
+更新：2026-12-14。用户长期使用反馈，后续开发需延续。
+
+## 2026-12-14：1.1.12 作用域启动兼容性与隐藏增强
+
+- 用户反馈 OnePlus 15 / ColorOS 17 / KSU / LSPosed 2.2.2：Rootless 下作用域应用全无法打开，
+  普通版 123 云盘仍闪退。分层实机测试（PLR110 / Android 16 / LSPosed 1.10.2）证明 123 云盘
+  即使模块完全惰性也 SIGSEGV，属于爱加密对注入/Root 的检测，应用层隐藏无法解决；发布说明如实标注。
+- 移除作用域进程的 `Application.attach` 钩子，改为后台轮询 Application（≤1500 ms）后做 Binder
+  引导；Lua 库钩子等 Application 出现后再执行。libxposed 后端安装前预热适配类。
+- ClassLoader/资源查找只隐藏模块与配套包；框架名由堆栈、PM、运行组件、Class.forName、maps、
+  文件入口隐藏。默认增加线程名、堆栈、环境/属性、运行组件过滤与 KSU/APatch/Riru/Zygisk/
+  Shamiko/LSPatch/SandHook 名单。
+- 修复特殊设置子开关复活、`system-hooks.json.tmp` 并发 rename 风暴、system_server 屏幕广播注册
+  失败不重试。两分支 1.1.12 / versionCode 27；主机回归与真机酷安启动验证通过。
 
 ## 2026-11-09：文件系统工具（本地开发）
 

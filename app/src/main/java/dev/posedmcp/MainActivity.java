@@ -541,21 +541,23 @@ public class MainActivity extends AppCompatActivity {
         content.addView(section(getString(R.string.scope_policy_title)));
         content.addView(body(getString(R.string.scope_policy_body)));
         JSONObject policy = dev.posedmcp.state.RuntimePolicy.read(this);
+        boolean concealOn = policy.optBoolean("concealment", true);
+        boolean extendedOn = concealOn && policy.optBoolean("concealment_extended", false);
         MaterialSwitch concealment = new MaterialSwitch(this);
         concealment.setText(R.string.scope_concealment);
-        concealment.setChecked(policy.optBoolean("concealment", true));
+        concealment.setChecked(concealOn);
         content.addView(concealment);
         content.addView(body(getString(R.string.scope_concealment_body)));
         MaterialSwitch nativeFiles = new MaterialSwitch(this);
         nativeFiles.setText(R.string.scope_native_files);
-        nativeFiles.setChecked(policy.optBoolean("concealment_native_files", false));
-        nativeFiles.setEnabled(concealment.isChecked());
+        nativeFiles.setChecked(concealOn && policy.optBoolean("concealment_native_files", false));
+        nativeFiles.setEnabled(concealOn);
         content.addView(nativeFiles);
         content.addView(body(getString(R.string.scope_native_files_body)));
         MaterialSwitch extended = new MaterialSwitch(this);
         extended.setText(R.string.scope_extended);
-        extended.setChecked(policy.optBoolean("concealment_extended", false));
-        extended.setEnabled(concealment.isChecked());
+        extended.setChecked(extendedOn);
+        extended.setEnabled(concealOn);
         content.addView(extended);
         content.addView(body(getString(R.string.scope_extended_body)));
         EditText targets = new EditText(this);
@@ -573,11 +575,20 @@ public class MainActivity extends AppCompatActivity {
         content.addView(targets);
         MaterialSwitch nativeMount = new MaterialSwitch(this);
         nativeMount.setText(R.string.scope_native_mount);
-        nativeMount.setChecked(policy.optBoolean("concealment_native_mount", false));
-        nativeMount.setEnabled(concealment.isChecked() && extended.isChecked());
+        nativeMount.setChecked(extendedOn && policy.optBoolean("concealment_native_mount", false));
+        nativeMount.setEnabled(extendedOn);
         content.addView(nativeMount);
         content.addView(body(getString(R.string.scope_native_mount_body)));
         concealment.setOnCheckedChangeListener((button, checked) -> {
+            if (!checked) {
+                // The children keep their stored values only while the master
+                // is on. Leaving them checked here is how an experimental
+                // native hook came back on by itself when the master was
+                // switched on again weeks later.
+                nativeFiles.setChecked(false);
+                extended.setChecked(false);
+                nativeMount.setChecked(false);
+            }
             nativeFiles.setEnabled(checked);
             extended.setEnabled(checked);
             nativeMount.setEnabled(checked && extended.isChecked());
@@ -608,10 +619,12 @@ public class MainActivity extends AppCompatActivity {
             catch (IllegalArgumentException error) { targets.setError(error.getMessage()); return; }
             try {
                 String[] rules = dev.posedmcp.state.DomainRules.parse(domains.getText().toString());
-                policy.put("concealment", concealment.isChecked())
-                        .put("concealment_native_files", nativeFiles.isChecked())
-                        .put("concealment_native_mount", nativeMount.isChecked())
-                        .put("concealment_extended", extended.isChecked())
+                boolean concealNow = concealment.isChecked();
+                boolean extendedNow = concealNow && extended.isChecked();
+                policy.put("concealment", concealNow)
+                        .put("concealment_native_files", concealNow && nativeFiles.isChecked())
+                        .put("concealment_native_mount", extendedNow && nativeMount.isChecked())
+                        .put("concealment_extended", extendedNow)
                         .put("concealment_extended_packages", new JSONArray(selectedPackages))
                         .put("ad_dns_enabled", dns.isChecked()).put("ad_domains", new JSONArray(rules));
                 dev.posedmcp.state.RuntimePolicy.save(this, policy);

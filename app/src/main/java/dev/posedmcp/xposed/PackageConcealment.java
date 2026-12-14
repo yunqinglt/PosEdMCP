@@ -64,6 +64,7 @@ final class PackageConcealment {
                     }
                 }), getter.toString());
             } catch (Throwable t) { failure("ContextImpl#getPackageManager", t); }
+            installRunning(api, loader);
             keep(api.hook(ProcessBuilder.class.getDeclaredMethod("start"), new HookApi.Callback() {
                 @Override public void after(HookApi.HookParam p) {
                     if (!enabled || p.throwable() != null || !(p.result() instanceof Process)) return;
@@ -98,21 +99,104 @@ final class PackageConcealment {
         }
     }
 
+    /**
+     * Filters the running-process/service/task views.
+     *
+     * <p>Package-manager queries were already covered; these lists are the other
+     * common way an app checks whether a module or root manager is present. Only
+     * entries whose own package is on the hidden list are removed - everything
+     * else, including the host app, is returned as the platform built it.
+     */
+    private static void installRunning(HookApi api, ClassLoader loader) {
+        try {
+            Class<?> manager = Class.forName("android.app.ActivityManager", false, loader);
+            for (String name : new String[]{"getRunningAppProcesses", "getRunningServices",
+                    "getRunningTasks"}) {
+                try {
+                    Method method = manager.getDeclaredMethod(name);
+                    keep(api.hook(method, new HookApi.Callback() {
+                        @Override public void after(HookApi.HookParam p) {
+                            if (!enabled || p.throwable() != null
+                                    || !(p.result() instanceof List<?>)) return;
+                            Object filtered = filteredRunning((List<?>) p.result());
+                            if (filtered != p.result()) p.setResult(filtered);
+                        }
+                    }), "ActivityManager#" + name);
+                } catch (Throwable t) { failure("ActivityManager#" + name, t); }
+            }
+        } catch (Throwable t) { failure("ActivityManager", t); }
+    }
+
+    private static Object filteredRunning(List<?> original) {
+        List<Object> copy = null;
+        for (int i = 0; i < original.size(); i++) {
+            Object entry = original.get(i);
+            if (runningPackage(entry) != null
+                    && ConcealmentPackages.hidden(runningPackage(entry), target)) {
+                if (copy == null) copy = new ArrayList<>(original.subList(0, i));
+            } else if (copy != null) {
+                copy.add(entry);
+            }
+        }
+        return copy == null ? original : copy;
+    }
+
+    /** The package a running-process/service/task record belongs to. */
+    private static String runningPackage(Object entry) {
+        if (entry == null) return null;
+        for (String field : new String[]{"processName", "process", "topActivity",
+                "baseActivity", "origActivity", "service"}) {
+            try {
+                Object value = entry.getClass().getField(field).get(entry);
+                if (value instanceof String) {
+                    String name = (String) value;
+                    int colon = name.indexOf(':');
+                    return colon > 0 ? name.substring(0, colon) : name;
+                }
+                // ComponentName is not on the host compile classpath; the
+                // accessor is the documented, stable way to ask it.
+                if (value != null && value.getClass().getName()
+                        .equals("android.content.ComponentName")) {
+                    Object name = value.getClass().getMethod("getPackageName").invoke(value);
+                    if (name instanceof String) return (String) name;
+                }
+            } catch (Throwable ignored) {
+                // A vendor record without this field is simply not matched.
+            }
+        }
+        return null;
+    }
+
     static HookApi.Callback callback(Method method) {
         String name = method.getName();
-        boolean proxy = method.getDeclaringClass().getName().contains("IPackageManager$");
         return new HookApi.Callback() {
             @Override public void before(HookApi.HookParam p) {
                 if (!enabled || !LOOKUPS.contains(name) || p.args().length == 0
                         || !ConcealmentPackages.hidden(ConcealmentPackages.packageOf(p.args()[0]), target)
                         || !ScopeConcealment.externalCaller()) return;
-                if (method.getReturnType() == boolean.class) p.setResult(false);
-                else if (name.contains("LaunchIntent")) p.setResult(null);
-                else if (proxy) p.setResult(method.getReturnType() == int.class ? -1 : null);
-                else if (name.equals("getInstallerPackageName")) {
+                Class<?> returned = method.getReturnType();
+                if (returned == boolean.class) {
+                    p.setResult(false);
+                } else if (returned == int.class) {
+                    p.setResult(-1);
+                } else if (returned == long.class) {
+                    p.setResult(-1L);
+                } else if (name.contains("LaunchIntent")) {
+                    p.setResult(null);
+                } else if (returned.isArray()) {
+                    // getPackageGids and friends have an array contract; an empty
+                    // array says "no gids" without handing a caller a null it may
+                    // dereference.
+                    p.setResult(java.lang.reflect.Array.newInstance(
+                            returned.getComponentType(), 0));
+                } else if (name.equals("getInstallerPackageName")) {
                     p.setThrowable(new IllegalArgumentException("Unknown package"));
-                } else p.setThrowable(new PackageManager.NameNotFoundException(
-                        String.valueOf(ConcealmentPackages.packageOf(p.args()[0]))));
+                } else if (name.contains("Info")) {
+                    p.setThrowable(new PackageManager.NameNotFoundException(
+                            String.valueOf(ConcealmentPackages.packageOf(p.args()[0]))));
+                } else {
+                    p.setResult(null);
+                }
             }
 
             @Override public void after(HookApi.HookParam p) throws Exception {

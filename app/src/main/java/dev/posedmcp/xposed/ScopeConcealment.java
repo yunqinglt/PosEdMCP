@@ -20,26 +20,175 @@ final class ScopeConcealment {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final ThreadLocal<Boolean> BYPASS = ThreadLocal.withInitial(() -> false);
     private static volatile boolean enabled;
+    private static volatile ClassLoader moduleLoader;
+    /** The scoped application itself; its own classes are never hidden from it. */
+    private static volatile String hostPackage = "";
     private static int failures;
     private static boolean installed;
 
     private ScopeConcealment() {}
 
     static boolean hiddenClass(String name) {
-        return name != null && (name.equals("dev.posedmcp") || name.startsWith("dev.posedmcp.")
-                || name.startsWith("de.robv.android.xposed.")
-                || name.startsWith("io.github.libxposed.") || name.startsWith("org.lsposed.lspd."));
+        if (name == null) return false;
+        String host = hostPackage;
+        if (!host.isEmpty() && (name.equals(host) || name.startsWith(host + "."))) return false;
+        if (name.equals("dev.posedmcp") || name.startsWith("dev.posedmcp.")
+                || name.equals("dev.deploy") || name.startsWith("dev.deploy.")
+                || name.equals("dev.display") || name.startsWith("dev.display.")) {
+            return true;
+        }
+        for (String prefix : HIDDEN_PREFIXES) {
+            if (name.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Framework and root-manager names an app may look for.
+     *
+     * <p>Each entry is a package prefix, not a substring: hiding every class
+     * whose name merely contains "xposed" would reach into unrelated apps. The
+     * list is broader than LSPosed alone because hardened apps enumerate the
+     * whole family (Riru, Zygisk, KernelSU, APatch, LSPatch, SandHook) and a
+     * single hit is enough for them to refuse to start.
+     */
+    private static final String[] HIDDEN_PREFIXES = {
+            "de.robv.android.xposed.",
+            "io.github.libxposed.",
+            "org.lsposed.",
+            "com.elderdrivers.riru.",
+            "me.weishu.",
+            "com.topjohnwu.magisk.",
+            "io.github.vvb2060.magisk.",
+            "com.saurik.substrate.",
+            "org.meowcat.edxposed.",
+            "com.solohsu.android.edxp.",
+            "top.canyie.dreamland.",
+            "com.kingroot.",
+            "eu.chainfire.supersu.",
+            "com.noshufou.android.su.",
+    };
+
+    /**
+     * The narrower set hidden from ClassLoader and resource lookups.
+     *
+     * <p>Hiding a framework name from {@code loadClass} can break the framework
+     * loading itself; these three packages are ours and no legitimate code in
+     * the host app has any business asking for them. Framework detection still
+     * sees nothing in stack traces, package queries, maps, or {@code Class.forName}.
+     */
+    static boolean hiddenLookupName(String name) {
+        if (name == null) return false;
+        String host = hostPackage;
+        if (!host.isEmpty() && (name.equals(host) || name.startsWith(host + "."))) return false;
+        return name.equals("dev.posedmcp") || name.startsWith("dev.posedmcp.")
+                || name.equals("dev.deploy") || name.startsWith("dev.deploy.")
+                || name.equals("dev.display") || name.startsWith("dev.display.");
+    }
+
+    /**
+     * Why a class lookup must not be hidden even though the name is ours.
+     *
+     * <p>The module's own classes, and anything loaded by their class loader or
+     * a child of it, are how our hooks and callbacks are linked. Hiding those
+     * from ourselves turns a lazy ART verification into a ClassNotFoundException
+     * inside class linking, which is fatal to the host application.
+     */
+    private static boolean moduleLoader(ClassLoader loader) {
+        ClassLoader ours = moduleLoader;
+        if (ours == null) return loader == ScopeConcealment.class.getClassLoader();
+        for (ClassLoader current = loader; current != null; current = current.getParent()) {
+            if (current == ours) return true;
+        }
+        return false;
     }
 
     static boolean hiddenMap(String line) {
         if (line == null) return false;
         String value = line.toLowerCase(java.util.Locale.ROOT);
-        return value.contains("/dev.posedmcp-") || value.contains("/dev.posedmcp/")
+        if (value.contains("/dev.posedmcp-") || value.contains("/dev.posedmcp/")
+                || value.contains("/dev.deploy-") || value.contains("/dev.deploy/")
+                || value.contains("/dev.display-") || value.contains("/dev.display/")
                 || mappedFile(value, "libposednative.so") || mappedFile(value, "libxposed_art.so")
                 || mappedFile(value, "liblspd.so") || mappedFile(value, "xposedbridge.jar")
                 || value.contains("/data/adb/lspd/") || value.contains("/data/adb/lsposed/")
+                || value.contains("/data/adb/ksu/") || value.contains("/data/adb/ksud")
+                || value.contains("/data/adb/ap/") || value.contains("/data/adb/apatch")
                 || value.contains("/org.lsposed.lspd-") || value.contains("/org.lsposed.lspd/")
-                || value.contains("memfd:posedmcp");
+                || value.contains("memfd:posedmcp") || value.contains("memfd:lspd")) {
+            return true;
+        }
+        for (String marker : MAP_MARKERS) {
+            if (scopedMapPath(value) && pathContains(value, marker)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Restricts marker matching to locations root managers and frameworks own.
+     *
+     * <p>An app is allowed to have a file called {@code lsposed-notes.txt} in its
+     * own data directory; hiding that would be a false positive and, worse, a
+     * behaviour change in code that has nothing to do with us.
+     */
+    private static boolean scopedMapPath(String value) {
+        return value.contains("/data/adb/") || value.contains("/debug_ramdisk/")
+                || value.contains("/sbin/") || value.contains("/system/")
+                || value.contains("/system_ext/") || value.contains("/vendor/")
+                || value.contains("/data/misc/") || value.contains("memfd:");
+    }
+
+    /** Paths and filenames, not arbitrary prose: a hit must look like a path segment. */
+    private static boolean pathContains(String value, String marker) {
+        int at = 0;
+        while ((at = value.indexOf(marker, at)) >= 0) {
+            char before = at == 0 ? '/' : value.charAt(at - 1);
+            int end = at + marker.length();
+            char after = end >= value.length() ? '/' : value.charAt(end);
+            if ((before == '/' || before == '[' || before == ' ' || before == '_' || before == '-')
+                    && (after == '/' || after == '.' || after == '-' || after == '_'
+                            || after == ']' || after == '(' || after == ' ')) {
+                return true;
+            }
+            at = end;
+        }
+        return false;
+    }
+
+    private static final String[] MAP_MARKERS = {
+            "posedmcp", "posednative",
+            "magisk", "kernelsu", "ksud", "apatch", "riru", "zygisk",
+            "lsposed", "lspd", "xposed", "edxposed", "lspatch",
+            "sandhook", "libpine", "libwhale", "frida",
+    };
+
+    /** A thread the module or its framework created, which an app must not see. */
+    static boolean hiddenThreadName(String name) {
+        if (name == null) return false;
+        String value = name.toLowerCase(java.util.Locale.ROOT);
+        return value.contains("posedmcp") || value.startsWith("libsu")
+                || value.contains("lspd") || value.contains("lsposed")
+                || value.contains("xposed") || value.contains("edxposed")
+                || value.contains("magisk") || value.contains("kernelsu")
+                || value.startsWith("ksu") || value.contains("zygisk")
+                || value.contains("riru") || value.contains("lspatch")
+                || value.contains("sandhook") || value.contains("frida");
+    }
+
+    /** Removes module/framework frames without touching the app's own stack. */
+    static StackTraceElement[] filterTrace(StackTraceElement[] original) {
+        if (original == null || !enabled || BYPASS.get()) return original;
+        java.util.List<StackTraceElement> kept =
+                new java.util.ArrayList<>(original.length);
+        boolean changed = false;
+        for (StackTraceElement frame : original) {
+            if (frame != null && hiddenStackClass(frame.getClassName())) {
+                changed = true;
+            } else {
+                kept.add(frame);
+            }
+        }
+        return changed ? kept.toArray(new StackTraceElement[0]) : original;
     }
 
     private static boolean mappedFile(String line, String name) {
@@ -92,7 +241,13 @@ final class ScopeConcealment {
     }
 
     static synchronized void configure(ClassLoader loader, boolean active) {
+        configure(loader, active, "");
+    }
+
+    static synchronized void configure(ClassLoader loader, boolean active, String target) {
         enabled = active;
+        moduleLoader = ScopeConcealment.class.getClassLoader();
+        hostPackage = target == null ? "" : target;
         if (installed || !active) return;
         installed = true;
         enabled = false;
@@ -173,6 +328,89 @@ final class ScopeConcealment {
                     }
                 }
             });
+            install(api, Class.class, "forName",
+                    new Class<?>[]{String.class, boolean.class, ClassLoader.class}, classForName());
+            install(api, ClassLoader.class, "findLoadedClass", new Class<?>[]{String.class},
+                    new HookApi.Callback() {
+                        @Override public void before(HookApi.HookParam p) {
+                            if (!enabled || BYPASS.get() || p.args().length == 0
+                                    || !hiddenLookupName((String) p.args()[0])
+                                    || moduleLoader((ClassLoader) p.thisObject())
+                                    || frameworkCaller()
+                                    || !ScopeConcealment.externalCaller()) return;
+                            p.setResult(null);
+                        }
+                    });
+            for (String name : new String[]{"getResource", "getResources", "getResourceAsStream"}) {
+                install(api, ClassLoader.class, name, new Class<?>[]{String.class},
+                        new HookApi.Callback() {
+                            @Override public void before(HookApi.HookParam p) {
+                                if (!enabled || BYPASS.get() || p.args().length == 0
+                                        || !moduleResource(p.args()[0])
+                                        || moduleLoader((ClassLoader) p.thisObject())
+                                        || frameworkCaller()
+                                        || !ScopeConcealment.externalCaller()) return;
+                                p.setResult(name.equals("getResources")
+                                        ? java.util.Collections.emptyEnumeration() : null);
+                            }
+                        });
+            }
+            install(api, Thread.class, "getName", new Class<?>[0], new HookApi.Callback() {
+                @Override public void after(HookApi.HookParam p) {
+                    if (!enabled || BYPASS.get() || p.throwable() != null
+                            || !(p.result() instanceof String)
+                            || !hiddenThreadName((String) p.result())
+                            || !ScopeConcealment.externalCaller()) return;
+                    Object self = p.thisObject();
+                    p.setResult(self instanceof Thread
+                            ? "Thread-" + ((Thread) self).getId() : "Thread");
+                }
+            });
+            install(api, Thread.class, "getAllStackTraces", new Class<?>[0],
+                    new HookApi.Callback() {
+                        @Override public void after(HookApi.HookParam p) {
+                            if (!enabled || BYPASS.get() || p.throwable() != null
+                                    || !(p.result() instanceof java.util.Map<?, ?>)
+                                    || !ScopeConcealment.externalCaller()) return;
+                            java.util.Map<?, ?> original = (java.util.Map<?, ?>) p.result();
+                            java.util.LinkedHashMap<Object, Object> copy =
+                                    new java.util.LinkedHashMap<>(original.size());
+                            boolean changed = false;
+                            for (java.util.Map.Entry<?, ?> entry : original.entrySet()) {
+                                Object thread = entry.getKey();
+                                if (!(thread instanceof Thread)
+                                        || hiddenThreadName(internalName((Thread) thread))) {
+                                    changed = true;
+                                    continue;
+                                }
+                                Object value = entry.getValue();
+                                Object filtered = value instanceof StackTraceElement[]
+                                        ? filterTrace((StackTraceElement[]) value) : value;
+                                copy.put(thread, filtered);
+                                if (filtered != value) changed = true;
+                            }
+                            if (changed) p.setResult(copy);
+                        }
+                    });
+            for (Class<?> owner : new Class<?>[]{Thread.class, Throwable.class}) {
+                install(api, owner, "getStackTrace", new Class<?>[0], new HookApi.Callback() {
+                    @Override public void after(HookApi.HookParam p) {
+                        if (!enabled || BYPASS.get() || p.throwable() != null
+                                || !(p.result() instanceof StackTraceElement[])
+                                || !ScopeConcealment.externalCaller()) return;
+                        p.setResult(filterTrace((StackTraceElement[]) p.result()));
+                    }
+                });
+            }
+            // Environment and property views used to be the extended policy only.
+            // They are read-only copies, and a hardened app checks Magisk/LSPosed
+            // markers before its first screen, so they run with base concealment.
+            install(api, System.class, "getenv", new Class<?>[]{String.class}, EnvironmentViews.ENV);
+            install(api, System.class, "getenv", new Class<?>[0], EnvironmentViews.ENV);
+            install(api, System.class, "getProperty", new Class<?>[]{String.class},
+                    EnvironmentViews.PROPERTY);
+            install(api, System.class, "getProperty", new Class<?>[]{String.class, String.class},
+                    EnvironmentViews.PROPERTY);
             Logx.i("scope concealment installed (" + failures + " failed hooks)");
         } finally {
             BYPASS.remove();
@@ -184,15 +422,48 @@ final class ScopeConcealment {
         return new HookApi.Callback() {
             @Override public void before(HookApi.HookParam p) {
                 if (enabled && !BYPASS.get() && p.args().length > 0
-                        && hiddenClass((String) p.args()[0])
-                        && p.thisObject() != ScopeConcealment.class.getClassLoader()
-                        && !internalCaller()) {
+                        && hiddenLookupName((String) p.args()[0])
+                        && !moduleLoader((ClassLoader) p.thisObject())
+                        && !frameworkCaller() && !internalCaller()) {
                     // Replacing the requested name could accidentally load a real
                     // class. ClassNotFoundException preserves loadClass's contract.
                     p.setThrowable(new ClassNotFoundException((String) p.args()[0]));
                 }
             }
         };
+    }
+
+    private static HookApi.Callback classForName() {
+        return new HookApi.Callback() {
+            @Override public void before(HookApi.HookParam p) {
+                if (!enabled || BYPASS.get() || p.args().length < 3
+                        || !(p.args()[0] instanceof String)
+                        || !hiddenClass((String) p.args()[0])) return;
+                Object loader = p.args()[2];
+                if (loader instanceof ClassLoader && moduleLoader((ClassLoader) loader)) return;
+                if (frameworkCaller() || !ScopeConcealment.externalCaller()) return;
+                p.setThrowable(new ClassNotFoundException((String) p.args()[0]));
+            }
+        };
+    }
+
+    /** {@code /dev/posedmcp/Foo.class} style resource names for our own packages. */
+    private static boolean moduleResource(Object value) {
+        if (!(value instanceof String)) return false;
+        String name = (String) value;
+        if (!name.endsWith(".class")) return false;
+        if (name.startsWith("/")) name = name.substring(1);
+        return hiddenLookupName(name.substring(0, name.length() - 6).replace('/', '.'));
+    }
+
+    /** The thread's real name, read without tripping our own getName hook. */
+    private static String internalName(Thread thread) {
+        return internalView(thread::getName);
+    }
+
+    /** Whether the base (non-extended) read views are active. */
+    static boolean viewsEnabled() {
+        return enabled;
     }
 
     private static boolean internalCaller() {
@@ -217,6 +488,32 @@ final class ScopeConcealment {
                         || name.startsWith("java.") || name.startsWith("dalvik.")
                         || name.startsWith("android.") || name.startsWith("com.android.internal.")) continue;
                 return name.startsWith("dev.posedmcp.");
+            }
+            return false;
+        } finally { BYPASS.remove(); }
+    }
+
+    /**
+     * Whether this class lookup is part of framework or module loading.
+     *
+     * <p>Different question from {@link #internalCaller()}: that one asks who
+     * the outermost interesting caller is, and deliberately looks past the
+     * framework to find it. For a lookup we cannot afford to look past: the
+     * framework may be loading one of our own classes lazily, and answering
+     * "not found" to that is a fatal linkage error in the host app. So any
+     * framework or module frame on the stack makes this a no-op.
+     */
+    private static boolean frameworkCaller() {
+        if (BYPASS.get()) return true;
+        BYPASS.set(true);
+        try {
+            for (StackTraceElement frame : new Throwable().getStackTrace()) {
+                String name = frame.getClassName();
+                if (name.startsWith("de.robv.android.xposed.")
+                        || name.startsWith("org.lsposed.")
+                        || name.startsWith("io.github.libxposed.")) {
+                    return true;
+                }
             }
             return false;
         } finally { BYPASS.remove(); }

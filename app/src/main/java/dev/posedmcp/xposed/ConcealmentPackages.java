@@ -9,7 +9,13 @@ final class ConcealmentPackages {
             "de.robv.android.xposed.installer", "org.lsposed.manager", "org.lsposed.lspd",
             "org.meowcat.edxposed.manager", "com.solohsu.android.edxp.manager",
             "top.canyie.dreamland.manager", "io.github.libxposed.manager",
-            "com.topjohnwu.magisk", "io.github.vvb2060.magisk");
+            "com.topjohnwu.magisk", "io.github.vvb2060.magisk",
+            "com.elderdrivers.riru.edxp", "com.elderdrivers.riru.edxp.manager",
+            "me.weishu.kernelsu", "me.weishu.exp",
+            "com.kingroot.kinguser", "eu.chainfire.supersu",
+            "com.noshufou.android.su", "com.thirdparty.superuser",
+            "com.yellowes.su", "com.koushikdutta.superuser",
+            "com.saurik.substrate", "com.ramdroid.appquarantine");
 
     static boolean hidden(String name, String target) {
         return name != null && !name.equals(target) && NAMES.contains(name);

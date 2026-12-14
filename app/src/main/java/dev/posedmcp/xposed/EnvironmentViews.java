@@ -24,7 +24,8 @@ final class EnvironmentViews {
 
     static final HookApi.Callback ENV = new HookApi.Callback() {
         @Override public void after(HookApi.HookParam p) {
-            if (!ExtendedConcealment.isEnabled() || p.throwable() != null) return;
+            if (!ScopeConcealment.viewsEnabled() && !ExtendedConcealment.isEnabled()) return;
+            if (p.throwable() != null) return;
             if (p.args().length == 1 && "PATH".equals(p.args()[0]) && p.result() instanceof String) {
                 String original = (String) p.result(), view = path(original);
                 if (view != original && ScopeConcealment.externalCaller()) p.setResult(view);
@@ -44,7 +45,8 @@ final class EnvironmentViews {
 
     static final HookApi.Callback PROPERTY = new HookApi.Callback() {
         @Override public void after(HookApi.HookParam p) {
-            if (!ExtendedConcealment.isEnabled() || p.throwable() != null
+            if (!ScopeConcealment.viewsEnabled() && !ExtendedConcealment.isEnabled()) return;
+            if (p.throwable() != null
                     || !(p.args()[0] instanceof String) || !MARKERS.contains(p.args()[0])
                     || !ScopeConcealment.externalCaller()) return;
             p.setResult(p.args().length == 2 ? p.args()[1] : null);

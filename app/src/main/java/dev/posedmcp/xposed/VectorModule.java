@@ -202,12 +202,20 @@ public class VectorModule extends XposedModule {
 
     @Override
     public void onPackageLoaded(PackageLoadedParam param) {
-        route(param.getPackageName(), param.getDefaultClassLoader(), param.getApplicationInfo());
+        try {
+            route(param.getPackageName(), param.getDefaultClassLoader(), param.getApplicationInfo());
+        } catch (Throwable t) {
+            Logx.e("could not read onPackageLoaded parameters", t);
+        }
     }
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
-        route(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo());
+        try {
+            route(param.getPackageName(), param.getClassLoader(), param.getApplicationInfo());
+        } catch (Throwable t) {
+            Logx.e("could not read onPackageReady parameters", t);
+        }
     }
 
     private void route(String packageName, ClassLoader classLoader,
