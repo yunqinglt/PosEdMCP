@@ -32,7 +32,7 @@ android {
         applicationId = "dev.posedmcp"
         minSdk = 31
         targetSdk = 36
-        versionCode = 28
+        versionCode = 29
         versionName = "1.1.13-rootless"
         buildConfigField("boolean", "DIAGNOSTIC_BUILD", "false")
 
