@@ -172,6 +172,15 @@ public final class SystemHooks {
                         args.optString("source", ""),
                         args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS));
             });
+            bridge.registerHandler("lua_clean_exec", args -> {
+                NativeRuntime.setModuleApk(args.optString("module_apk", ""));
+                return HookRegistry.callBypassed(() -> LuaRuntime.exec(
+                        SavedHook.SYSTEM_PACKAGE,
+                        LOADER,
+                        systemContext(),
+                        args.optString("source", ""),
+                        args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS)));
+            });
             bridge.registerHandler("diagnostics", args -> new JSONObject()
                     .put("framework", Framework.describe()).put("log", Logx.recent()));
             bridge.start();

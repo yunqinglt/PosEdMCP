@@ -324,4 +324,12 @@ Once it is on, it can be paused here at any time but not deleted - and the rescu
     <string name="action_view_addresses">View full addresses</string>
     <string name="list_expanded">Expanded</string>
     <string name="list_collapsed">Collapsed</string>
+    <string name="action_back">Back</string>
+    <string name="script_output_title">Script output</string>
+    <string name="script_output_copy">Copy output</string>
+    <string name="script_output_copied">Output copied</string>
+    <string name="script_output_returned">Returned: %1$s</string>
+    <string name="script_output_result_ok">— PosEdMCP: script finished successfully · %1$d ms · %2$d instructions</string>
+    <string name="script_output_result_error">— PosEdMCP: script finished with an error · %1$d ms · %2$d instructions\n%3$s</string>
+    <string name="script_output_result_unknown">— PosEdMCP: script did not finish · %1$d ms\n%2$s</string>
 </resources>

@@ -2,6 +2,16 @@
 
 更新：2026-12-14。用户长期使用反馈，后续开发需延续。
 
+## 2026-12-14：1.1.13 `lua_clean_exec` 与脚本输出页
+
+- 用户确认 `lua_exec` 会受已有方法钩子影响（钩子是全局按方法安装的，脚本调用同样被拦截），
+  新增 `lua_clean_exec`：`HookRegistry` 增加线程级 BYPASS，脚本运行期间跳过本模块所有钩子回调；
+  只作用于脚本线程，不撤销已改变的状态，也不影响其它框架。主机回归已验证旁路。
+- 自动化页运行脚本后打开 `ScriptOutputActivity`：App Bar（返回/脚本名/复制输出）、JetBrains Mono
+  正文、无条件追加运行结果标记（成功/失败/未结束），失败也追加。切页时重绘脚本/钩子列表。
+- 字体与 OFL 许可随 APK 打包（`res/font/jetbrains_mono.ttf`、`assets/licenses/JetBrainsMono-OFL.txt`）。
+- 模拟器验证输出页布局、复制、返回与失败标记。两分支 1.1.13 / versionCode 28。
+
 ## 2026-12-14：1.1.12 作用域启动兼容性与隐藏增强
 
 - 用户反馈 OnePlus 15 / ColorOS 17 / KSU / LSPosed 2.2.2：Rootless 下作用域应用全无法打开，

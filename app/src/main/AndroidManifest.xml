@@ -90,6 +90,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ScriptOutputActivity"
+            android:exported="false"
+            android:theme="@style/Theme.PosEdMCP" />
+
         <service
             android:name=".McpService"
             android:exported="false"

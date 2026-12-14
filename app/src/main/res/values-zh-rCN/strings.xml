@@ -329,4 +329,12 @@
     <string name="action_view_addresses">查看完整地址</string>
     <string name="list_expanded">已展开</string>
     <string name="list_collapsed">已折叠</string>
+    <string name="action_back">返回</string>
+    <string name="script_output_title">脚本输出</string>
+    <string name="script_output_copy">复制输出</string>
+    <string name="script_output_copied">输出已复制</string>
+    <string name="script_output_returned">返回值：%1$s</string>
+    <string name="script_output_result_ok">— PosEdMCP：脚本运行结束（成功） · %1$d ms · %2$d 条指令</string>
+    <string name="script_output_result_error">— PosEdMCP：脚本运行结束（失败） · %1$d ms · %2$d 条指令\n%3$s</string>
+    <string name="script_output_result_unknown">— PosEdMCP：脚本未能结束（可能卡住或结果未知） · %1$d ms\n%2$s</string>
 </resources>

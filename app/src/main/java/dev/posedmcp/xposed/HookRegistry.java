@@ -46,6 +46,40 @@ public final class HookRegistry {
     private static final ThreadLocal<Record> IN_FLIGHT = new ThreadLocal<>();
 
     /**
+     * Per-thread "run no hook bodies" depth.
+     *
+     * <p>lua_clean_exec sets this around a script. The script runs on the bridge
+     * operation thread, and every call it makes to a hooked method runs on that
+     * same thread, so every hook the module installed in this process is
+     * skipped for exactly those calls. Other threads of the application keep
+     * their hooks; it is not a global pause.
+     */
+    private static final ThreadLocal<Integer> BYPASS = ThreadLocal.withInitial(() -> 0);
+
+    static boolean bypassed() {
+        return BYPASS.get() > 0;
+    }
+
+    /** Runs a script with all of this module's hooks bypassed on this thread. */
+    public static JSONObject callBypassed(ThrowingSupplier<JSONObject> body) throws Exception {
+        int previous = BYPASS.get();
+        BYPASS.set(previous + 1);
+        try {
+            return body.get();
+        } finally {
+            if (previous == 0) {
+                BYPASS.remove();
+            } else {
+                BYPASS.set(previous);
+            }
+        }
+    }
+
+    public interface ThrowingSupplier<T> {
+        T get() throws Exception;
+    }
+
+    /**
      * Identifies a record within this process.
      *
      * <p>Starts somewhere random in a wide range rather than at one. Pids are
@@ -241,6 +275,7 @@ public final class HookRegistry {
         HookApi.Callback callback = new HookApi.Callback() {
             @Override
             public void before(HookApi.HookParam param) {
+                if (bypassed()) return;
                 try {
                     // Opened before anything runs, and this order is the whole
                     // point of where it sits. A body decides per call whether it
@@ -265,6 +300,7 @@ public final class HookRegistry {
 
             @Override
             public void after(HookApi.HookParam param) {
+                if (bypassed()) return;
                 try {
                     if (entry.body != null) {
                         runBody(entry, param, true);

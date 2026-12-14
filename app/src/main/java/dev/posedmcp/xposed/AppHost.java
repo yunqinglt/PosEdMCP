@@ -236,6 +236,15 @@ public final class AppHost {
                         args.optString("source", ""),
                         args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS));
             });
+            bridge.registerHandler("lua_clean_exec", args -> {
+                NativeRuntime.setModuleApk(args.optString("module_apk", ""));
+                return HookRegistry.callBypassed(() -> LuaRuntime.exec(
+                        packageName,
+                        appClassLoader,
+                        currentApplication(),
+                        args.optString("source", ""),
+                        args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS)));
+            });
             // The probe's in-process half: threads read from inside the process,
             // which is the one stack source that works where SIGQUIT is
             // swallowed. Asked for by the app in the moment before it freezes

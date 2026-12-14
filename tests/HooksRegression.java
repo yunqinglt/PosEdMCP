@@ -113,8 +113,37 @@ public final class HooksRegression {
             System.out.println("PASS Hans importance matches "+target+" only (6 cases)");
         }
     }
+    static void bypass() throws Throwable {
+        FakeHooks hooks = new FakeHooks();
+        Framework.adoptLibXposed(loader -> hooks, "regression");
+        HookRegistry.installCustom("test.Bypass", "run", "", 20,
+                (p, after, target) -> {
+                    if (!after) {
+                        p.setResult("changed");
+                        HookRegistry.markAltered();
+                    }
+                }, null, HooksRegression.class.getClassLoader(), "");
+        HookApi.Callback callback = hooks.callbacks.get(0);
+        Param active = new Param("original");
+        callback.before(active);
+        check("changed".equals(active.value), "hook body must run normally");
+        Param clean = new Param("original");
+        HookRegistry.callBypassed(() -> {
+            try {
+                callback.before(clean);
+                callback.after(clean);
+            } catch (Throwable t) {
+                throw new RuntimeException(t);
+            }
+            return null;
+        });
+        check(clean.value == null, "lua_clean_exec bypass must skip hook body");
+        HookRegistry.clear("test.Bypass");
+        System.out.println("PASS lua_clean_exec bypass");
+    }
     public static void main(String[] args) throws Throwable {
         registry();
+        bypass();
         lua(Path.of("app/src/main/assets/special/deploy-athena.lua"),false,"dev.deploy");
         lua(Path.of("app/src/main/assets/special/deploy-powerkeeper.lua"),true,"dev.deploy");
         lua(Path.of("app/src/main/assets/special/athena.lua"),false,"dev.posedmcp");
