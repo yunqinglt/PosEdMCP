@@ -65,6 +65,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 import org.json.JSONObject;
 import org.json.JSONArray;
 
@@ -118,6 +122,17 @@ public class MainActivity extends AppCompatActivity {
     private boolean auxiliaryExpanded;
     private final Set<String> expandedApps = new LinkedHashSet<>();
     private final Set<String> expandedScripts = new LinkedHashSet<>();
+
+    /** Reads hook/script state off the main thread; UI callbacks land on it. */
+    private final ExecutorService pageIo = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "posedmcp-page-io");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicInteger hooksGeneration = new AtomicInteger();
+    private final AtomicInteger scriptsGeneration = new AtomicInteger();
+    private volatile String hooksSignature = "";
+    private volatile String scriptsSignature = "";
 
     /** The word the user has to type to arm hand-off mode. */
     private static final String HANDOFF_WORD = "HANDOFF";
@@ -425,6 +440,12 @@ public class MainActivity extends AppCompatActivity {
         ui.removeCallbacks(handoffTick);
         ui.removeCallbacks(a11yRecheck);
         ui.removeCallbacks(serviceStateCheck);
+    }
+
+    @Override
+    protected void onDestroy() {
+        pageIo.shutdownNow();
+        super.onDestroy();
     }
 
     private void selectPage(int page) {
@@ -1342,16 +1363,52 @@ public class MainActivity extends AppCompatActivity {
     // ---- scripts tab -------------------------------------------------------
 
     private void renderScripts() {
+        if (selectedPage != R.id.page_scripts) {
+            return;
+        }
+        final int generation = scriptsGeneration.incrementAndGet();
+        pageIo.execute(() -> {
+            final List<SavedScript> scripts;
+            final String signature;
+            try {
+                scripts = ScriptStore.of(this).all();
+                signature = scriptSignature(scripts);
+            } catch (Throwable t) {
+                Logx.w("could not read the script library: " + t);
+                return;
+            }
+            runOnUiThread(() -> {
+                if (generation != scriptsGeneration.get() || isFinishing() || isDestroyed()
+                        || selectedPage != R.id.page_scripts) {
+                    return;
+                }
+                if (signature.equals(scriptsSignature) && scriptsContent.getChildCount() > 0) {
+                    return;
+                }
+                scriptsSignature = signature;
+                buildScriptsPage(scripts);
+            });
+        });
+    }
+
+    private static String scriptSignature(List<SavedScript> scripts) {
+        StringBuilder signature = new StringBuilder();
+        for (SavedScript script : scripts) {
+            signature.append(script.id).append('|').append(script.updatedAt).append('|')
+                    .append(script.lastRunAt).append('|').append(script.lastRunOk).append('|')
+                    .append(script.lastOutcome).append('\n');
+        }
+        return signature.toString();
+    }
+
+    private void buildScriptsPage(List<SavedScript> scripts) {
         scriptsContent.removeAllViews();
         scriptsContent.addView(body(getString(R.string.scripts_intro)));
-
-        List<SavedScript> scripts = ScriptStore.of(this).all();
         if (scripts.isEmpty()) {
             scriptsContent.addView(section(getString(R.string.section_nothing_saved)));
             scriptsContent.addView(body(getString(R.string.scripts_empty_body)));
             return;
         }
-
         scriptsContent.addView(section(getResources().getQuantityString(
                 R.plurals.scripts_count, scripts.size(), scripts.size())));
         ListItemLayout[] entries = new ListItemLayout[scripts.size()];
@@ -1543,72 +1600,150 @@ public class MainActivity extends AppCompatActivity {
 
     // ---- hooks tab ---------------------------------------------------------
 
+    private static final class HookGroup {
+        final String pkg;
+        final String label;
+        final List<SavedHook> hooks;
+        final int enabled;
+
+        HookGroup(String pkg, String label, List<SavedHook> hooks) {
+            this.pkg = pkg;
+            this.label = label;
+            this.hooks = hooks;
+            int count = 0;
+            for (SavedHook hook : hooks) if (hook.enabled) count++;
+            this.enabled = count;
+        }
+    }
+
+    private static final class HooksPageModel {
+        final String suspension;
+        final boolean guardInstalled;
+        final List<JSONObject> nativeLoads;
+        final List<HookGroup> groups;
+        final String signature;
+
+        HooksPageModel(String suspension, boolean guardInstalled, List<JSONObject> nativeLoads,
+                List<HookGroup> groups, String signature) {
+            this.suspension = suspension;
+            this.guardInstalled = guardInstalled;
+            this.nativeLoads = nativeLoads;
+            this.groups = groups;
+            this.signature = signature;
+        }
+    }
+
     private void renderHooks() {
+        if (selectedPage != R.id.page_hooks) {
+            return;
+        }
+        final int generation = hooksGeneration.incrementAndGet();
+        final McpService service = McpService.instance();
+        pageIo.execute(() -> {
+            final HooksPageModel model;
+            try {
+                model = loadHooksModel(service);
+            } catch (Throwable t) {
+                Logx.w("could not read the hook library: " + t);
+                return;
+            }
+            runOnUiThread(() -> {
+                if (generation != hooksGeneration.get() || isFinishing() || isDestroyed()
+                        || selectedPage != R.id.page_hooks) {
+                    return;
+                }
+                if (model.signature.equals(hooksSignature)
+                        && hooksContent.getChildCount() > 0) {
+                    return;
+                }
+                hooksSignature = model.signature;
+                buildHooksPage(model);
+            });
+        });
+    }
+
+    /** Everything the hook page shows, read once and off the main thread. */
+    private HooksPageModel loadHooksModel(McpService service) {
+        String suspension = HookGuard.suspension(this);
+        boolean guardInstalled = HookGuard.guardInstalled();
+        List<JSONObject> nativeLoads = NativeInjectionStore.of(this).all();
+        for (JSONObject load : nativeLoads) {
+            try {
+                load.put("label", appLabel(load.optString("package", "?")));
+            } catch (Throwable ignored) {
+                // The card falls back to the package name.
+            }
+        }
+
+        List<SavedHook> all = HookStore.of(this).all();
+        Map<String, List<SavedHook>> byPackage = new LinkedHashMap<>();
+        for (SavedHook hook : all) {
+            if (hook.isSpecial()) continue;
+            byPackage.computeIfAbsent(hook.packageName, ignored -> new ArrayList<>()).add(hook);
+        }
+        List<HookGroup> groups = new ArrayList<>(byPackage.size());
+        StringBuilder signature = new StringBuilder();
+        signature.append(suspension).append('|').append(guardInstalled);
+        for (SavedHook hook : all) {
+            signature.append(hook.id).append('|').append(hook.updatedAt).append('|')
+                    .append(hook.enabled).append('|').append(hook.lastAppliedAt).append('|')
+                    .append(hook.lastError).append('\n');
+        }
+        for (JSONObject load : nativeLoads) signature.append(load).append('\n');
+        for (Map.Entry<String, List<SavedHook>> entry : byPackage.entrySet()) {
+            String label = appLabel(entry.getKey());
+            groups.add(new HookGroup(entry.getKey(), label, entry.getValue()));
+            signature.append(entry.getKey()).append('|').append(label).append('\n');
+            if (service != null) signature.append(service.hasPeer(entry.getKey()));
+            signature.append('\n');
+        }
+        return new HooksPageModel(suspension, guardInstalled, nativeLoads, groups,
+                signature.toString());
+    }
+
+    private void buildHooksPage(HooksPageModel model) {
         hooksContent.removeAllViews();
         hooksContent.addView(body(getString(R.string.hooks_intro)));
 
         // Stated before the list, because the answer to "why is nothing
         // happening" may be that the rescue module switched these off.
-        String suspension = HookGuard.suspension(this);
-        if (!suspension.isEmpty()) {
-            hooksContent.addView(hookSuspensionNotice(suspension));
+        if (!model.suspension.isEmpty()) {
+            hooksContent.addView(hookSuspensionNotice(model.suspension));
         } else {
-            hooksContent.addView(caption(getString(HookGuard.guardInstalled()
+            hooksContent.addView(caption(getString(model.guardInstalled
                     ? R.string.hooks_guard_installed : R.string.hooks_guard_missing)));
         }
 
         // Native loads are process-lifetime operations rather than persistent
         // hooks. They live in their own section so the page records the event
         // without offering a misleading on/off switch or an unload button.
-        List<JSONObject> nativeLoads = NativeInjectionStore.of(this).all();
-        if (!nativeLoads.isEmpty()) {
+        if (!model.nativeLoads.isEmpty()) {
             hooksContent.addView(section(getString(R.string.section_native_injections)));
             hooksContent.addView(body(getString(R.string.native_injections_intro)));
-            for (JSONObject load : nativeLoads) {
-                hooksContent.addView(nativeInjectionCard(load));
+            for (JSONObject load : model.nativeLoads) {
+                hooksContent.addView(nativeInjectionCard(load,
+                        load.optString("label", load.optString("package", "?"))));
             }
         }
 
-        // The countermeasures this app ships are kept in the same library - that
-        // is what arms them again after every restart - but this page is not
-        // theirs to show. They are not hooks an agent made, they are not aimed
-        // at an application, and there is no deleting them; Special settings is
-        // the only place they appear, and it is the only place that can touch
-        // them. A package left with nothing else to show disappears with them.
-        HookStore store = HookStore.of(this);
-        List<String> packages = new ArrayList<>();
-        Map<String, List<SavedHook>> shown = new LinkedHashMap<>();
-        for (String pkg : store.packages()) {
-            List<SavedHook> ordinary = new ArrayList<>();
-            for (SavedHook hook : store.forPackage(pkg)) {
-                if (!hook.isSpecial()) {
-                    ordinary.add(hook);
-                }
-            }
-            if (!ordinary.isEmpty()) {
-                packages.add(pkg);
-                shown.put(pkg, ordinary);
-            }
-        }
-        if (packages.isEmpty() && nativeLoads.isEmpty()) {
+        if (model.groups.isEmpty() && model.nativeLoads.isEmpty()) {
             hooksContent.addView(section(getString(R.string.section_nothing_registered)));
             hooksContent.addView(body(getString(R.string.hooks_empty_body)));
             return;
         }
 
-        if (!packages.isEmpty()) {
+        if (!model.groups.isEmpty()) {
             hooksContent.addView(section(getResources().getQuantityString(
-                    R.plurals.apps_count, packages.size(), packages.size())));
-            ListItemLayout[] entries = new ListItemLayout[packages.size()];
-            for (int i = 0; i < packages.size(); i++) {
-                String pkg = packages.get(i);
-                entries[i] = hookEntry(pkg, shown.get(pkg));
+                    R.plurals.apps_count, model.groups.size(), model.groups.size())));
+            ListItemLayout[] entries = new ListItemLayout[model.groups.size()];
+            for (int i = 0; i < model.groups.size(); i++) {
+                entries[i] = hookEntry(model.groups.get(i));
             }
             addEntries(hooksContent, entries);
         }
     }
 
-    private View nativeInjectionCard(JSONObject load) {
+    private View nativeInjectionCard(JSONObject load, String label) {
         MaterialCardView card = new MaterialCardView(this);
         card.setCardElevation(dp(1));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -1619,8 +1754,7 @@ public class MainActivity extends AppCompatActivity {
         inner.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(14);
         inner.setPadding(pad, pad, pad, pad);
-        inner.addView(title(getString(R.string.native_injection_title,
-                appLabel(load.optString("package", "?")))));
+        inner.addView(title(getString(R.string.native_injection_title, label)));
         inner.addView(caption(load.optString("peer", "")));
         inner.addView(monoBlock(load.optString("path", "")));
         String hash = load.optString("sha256", "");
@@ -1637,16 +1771,20 @@ public class MainActivity extends AppCompatActivity {
         return card;
     }
 
-    private ListItemLayout hookEntry(String pkg, List<SavedHook> hooks) {
-        LinearLayout details = cardContent();
-        details.setPaddingRelative(dp(16), 0, dp(16), dp(12));
-        int enabled = 0;
-        for (SavedHook hook : hooks) {
-            if (hook.enabled) enabled++;
-            details.addView(hookBlock(hook));
-        }
-        String supporting = pkg + "\n" + getString(R.string.hooks_enabled_count, enabled, hooks.size());
-        return drawer(hooksContent, appLabel(pkg), supporting, null, details, expandedApps, pkg);
+    private ListItemLayout hookEntry(HookGroup group) {
+        String supporting = group.pkg + "\n"
+                + getString(R.string.hooks_enabled_count, group.enabled, group.hooks.size());
+        // The details of ninety-odd hooks are what made switching to this page
+        // stutter. Headers are cheap; each app's blocks are built the first time
+        // that drawer is opened.
+        return drawerLazy(hooksContent, group.label, supporting, null, () -> {
+            LinearLayout details = cardContent();
+            details.setPaddingRelative(dp(16), 0, dp(16), dp(12));
+            for (SavedHook hook : group.hooks) {
+                details.addView(hookBlock(hook));
+            }
+            return details;
+        }, expandedApps, group.pkg);
     }
 
     private View hookBlock(SavedHook hook) {
@@ -2073,6 +2211,57 @@ public class MainActivity extends AppCompatActivity {
             boolean expanded = expandedItems.add(key);
             if (!expanded) expandedItems.remove(key);
             updateDrawer(header, arrow, details, expanded);
+        });
+        return listEntry(content, null);
+    }
+
+    /**
+     * A drawer whose body is built the first time it is opened.
+     *
+     * <p>The hook page can hold ninety-odd hook rows. Building all of them on a
+     * page switch is what made that switch stutter; a header per app is cheap,
+     * and a body costs nothing until the user asks to see it.
+     */
+    private ListItemLayout drawerLazy(LinearLayout list, String label, String supporting,
+            View action, Supplier<LinearLayout> detailsFactory, Set<String> expandedItems,
+            String key) {
+        LinearLayout trailing = new LinearLayout(this);
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        if (action != null) trailing.addView(action);
+        ImageView arrow = listIcon(R.drawable.ic_expand);
+        trailing.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        LinearLayout header = listRow(label, listSupportingText(supporting), 0, trailing);
+        TypedValue ripple = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+        header.setBackgroundResource(ripple.resourceId);
+        header.setFocusable(true);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(header);
+        LinearLayout placeholder = new LinearLayout(this);
+        placeholder.setVisibility(View.GONE);
+        content.addView(placeholder);
+
+        final LinearLayout[] details = {null};
+        Runnable ensureDetails = () -> {
+            if (details[0] != null) return;
+            details[0] = detailsFactory.get();
+            content.removeView(placeholder);
+            content.addView(details[0]);
+        };
+        boolean expanded = expandedItems.contains(key);
+        if (expanded) ensureDetails.run();
+        updateDrawer(header, arrow, details[0] != null ? details[0] : placeholder, expanded);
+
+        header.setOnClickListener(v -> {
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                TransitionManager.beginDelayedTransition(list, new ChangeBounds().setDuration(220));
+            }
+            boolean now = expandedItems.add(key);
+            if (!now) expandedItems.remove(key);
+            if (now) ensureDetails.run();
+            updateDrawer(header, arrow, details[0] != null ? details[0] : placeholder, now);
         });
         return listEntry(content, null);
     }
