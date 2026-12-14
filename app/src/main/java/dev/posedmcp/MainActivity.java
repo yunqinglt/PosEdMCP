@@ -346,6 +346,8 @@ public class MainActivity extends AppCompatActivity {
                             .setInterpolator(new DecelerateInterpolator()).start();
                 }
                 if (page == R.id.page_service) renderStatus();
+                if (page == R.id.page_scripts) renderScripts();
+                if (page == R.id.page_hooks) renderHooks();
                 if (page == R.id.page_about) renderAbout();
             }
         });
@@ -1394,6 +1396,10 @@ public class MainActivity extends AppCompatActivity {
         McpService service = McpService.instance();
         if (service == null || !service.isRunning()) {
             toast(getString(R.string.toast_start_service_first));
+            startActivity(ScriptOutputActivity.intent(this, script.name,
+                    ScriptOutputActivity.compose(this, null,
+                            new IllegalStateException(getString(R.string.toast_start_service_first)),
+                            0L)));
             return;
         }
         // Running a script means bringing its app forward, which puts this one in
@@ -1421,20 +1427,29 @@ public class MainActivity extends AppCompatActivity {
         // the thread drawing this screen. Bringing the target forward happens on
         // this thread because starting an activity has to.
         new Thread(() -> {
+            long startedAt = android.os.SystemClock.elapsedRealtime();
             boolean ok;
             String summary;
+            JSONObject result = null;
+            Throwable failure = null;
             try {
                 bringToFront(script.packageName);
-                JSONObject result = service.runScript(script.packageName, script.source,
+                result = service.runScript(script.packageName, script.source,
                         LuaRuntime.DEFAULT_MAX_INSTRUCTIONS);
                 ok = result.optBoolean("ok", false);
                 summary = summarize(result);
             } catch (Throwable t) {
+                failure = t;
                 ok = false;
                 summary = t.getClass().getSimpleName() + ": " + t.getMessage();
             }
+            long elapsed = android.os.SystemClock.elapsedRealtime() - startedAt;
+            String output = ScriptOutputActivity.compose(this, result, failure, elapsed);
             ScriptStore.of(this).recordRun(script.id, ok, trim(summary, 400));
-            runOnUiThread(this::renderScripts);
+            runOnUiThread(() -> {
+                renderScripts();
+                startActivity(ScriptOutputActivity.intent(this, script.name, output));
+            });
         }, "posedmcp-script-run").start();
     }
 

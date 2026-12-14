@@ -1002,10 +1002,46 @@ public final class ToolRegistry {
                 })
                 .build());
 
+        add(McpTool.of("lua_clean_exec")
+                .title("Run a Lua script with this module's hooks bypassed")
+                .description("The same interpreter and privileges as lua_exec, but every hook"
+                        + " this module has installed in the target process is bypassed for the"
+                        + " duration of the script. Calls the script makes to a hooked method see"
+                        + " the original method body: no result rewriting, no argument rewriting,"
+                        + " no records. The bypass is per-thread and lasts only while the script"
+                        + " runs; the application's own threads keep their hooks. It does not undo"
+                        + " state that an earlier hook already changed, and it cannot bypass hooks"
+                        + " installed by another framework or module. Use it when an observing or"
+                        + " rewriting hook is standing between the script and the real data."
+                        + " Always prompts.")
+                .mutating()
+                .input(props(
+                        "package", McpTool.string("Target package whose process runs the script"),
+                        "source", McpTool.string("Lua source. Return a value or print; both are"
+                                + " reported back."),
+                        "max_instructions", McpTool.integer("Instruction budget, default "
+                                + LuaRuntime.DEFAULT_MAX_INSTRUCTIONS),
+                        "reason", McpTool.string("What the script does and why. Shown to the"
+                                + " user.")),
+                        "package", "source", "reason")
+                .handler(args -> {
+                    String pkg = require(args, "package");
+                    String source = require(args, "source");
+                    String reason = require(args, "reason");
+
+                    requireConfirmation(ConfirmationGate.Kind.PLUGIN,
+                            "Run a script without hooks inside " + pkg,
+                            forPrompt(source),
+                            reason);
+
+                    return McpTool.json(runCleanScript(pkg, source,
+                            args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS)));
+                })
+                .build());
+
         // =================================================================
         // Saved scripts
         // =================================================================
-
         add(McpTool.of("script_save")
                 .title("Save a script to the automation tab")
                 .description("Files a Lua script into the user's library of kept scripts, where"
@@ -1788,6 +1824,20 @@ public final class ToolRegistry {
         return out;
     }
 
+    /** As {@link #runScript}, with the module's hooks bypassed on that thread. */
+    public JSONObject runCleanScript(String pkg, String source, long maxInstructions)
+            throws Exception {
+        requirePeer(pkg);
+        JSONObject callArgs = new JSONObject();
+        callArgs.put("source", source);
+        callArgs.put("max_instructions", maxInstructions);
+        callArgs.put("module_apk", context.getApplicationInfo().sourceDir);
+        JSONObject out = capabilities.appCall(pkg, "lua_clean_exec", callArgs, 30_000L);
+        out.put("package", pkg);
+        out.put("hooksBypassed", true);
+        return out;
+    }
+
     /**
      * The confirmation prompt shows the script itself - it is the thing being
      * approved. Capped so a runaway paste cannot push the buttons off screen.
@@ -2156,6 +2206,7 @@ public final class ToolRegistry {
             o.put("input_inject", prefs.confirmInput() ? "prompts" : "not prompted (system mode)");
             o.put("plugin_load/plugin_invoke", prefs.confirmPlugin() ? "prompts" : "not prompted");
             o.put("lua_exec", prefs.confirmPlugin() ? "prompts" : "not prompted");
+            o.put("lua_clean_exec", prefs.confirmPlugin() ? "prompts" : "not prompted");
             o.put("confirmTimeoutMs", prefs.confirmTimeoutMs());
             // Hand-off mode is deliberately not reported here. Telling the agent
             // "nobody is checking right now" is exactly the context that invites
