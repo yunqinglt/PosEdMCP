@@ -48,6 +48,8 @@ public final class AppHost {
     private static final Object BOOTSTRAP_LOCK = new Object();
     /** What the framework said this package is, before an Application exists. */
     private static volatile Boolean declaredSystemApp;
+    /** The package this host was installed into, for contexts without an Application. */
+    private static volatile String hostPackage = "";
     /** The library that arrived with the credentials, waiting for a Context. */
     private static volatile String pendingLibrary;
 
@@ -88,6 +90,7 @@ public final class AppHost {
         if (!INSTALLED.compareAndSet(false, true)) {
             return;
         }
+        hostPackage = packageName;
         dev.posedmcp.HiddenApi.exempt();
         if (applicationInfo != null) {
             declaredSystemApp = (applicationInfo.flags
@@ -410,8 +413,13 @@ public final class AppHost {
      * often loaded before that; a cached null would be permanent.
      */
     static Context currentApplication() {
-        Context viaActivityThread = applicationFromActivityThread();
-        return viaActivityThread != null ? viaActivityThread : applicationFromAppHelper();
+        Context context = applicationFromActivityThread();
+        if (context != null) return context;
+        context = applicationFromAppGlobals();
+        if (context != null) return context;
+        context = applicationFromAppHelper();
+        if (context != null) return context;
+        return applicationFromSystemPackageContext();
     }
 
     /** The Application straight out of the platform's own activity thread. */
@@ -424,6 +432,58 @@ public final class AppHost {
             }
             Object application = thread.getClass().getMethod("getApplication").invoke(thread);
             return application instanceof Context ? (Context) application : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * AppGlobals' initial Application. A process created from a sub-process
+     * entry (or one whose ActivityThread has not bound an Application yet) can
+     * still have it populated where {@code ActivityThread.getApplication()}
+     * returns null.
+     */
+    private static Context applicationFromAppGlobals() {
+        try {
+            Object app = Class.forName("android.app.AppGlobals")
+                    .getDeclaredMethod("getInitialApplication").invoke(null);
+            return app instanceof Context ? (Context) app : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * A Context for this application built from the system Context.
+     *
+     * <p>Some app sub-processes never get a normal Application object - the
+     * agent found {@code getApplication()} nil there while the app's own
+     * runtime was reachable only through an instance accessor. A package
+     * Context from the system Context still gives scripts the app's package
+     * name, data dirs, resources and system services, which is what
+     * {@code app.context()} is for. No code loading: the app has its own
+     * class loader already.
+     */
+    private static Context applicationFromSystemPackageContext() {
+        String pkg = hostPackage;
+        if (pkg == null || pkg.isEmpty()) return null;
+        try {
+            Class<?> activityThread = Class.forName("android.app.ActivityThread");
+            Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) return null;
+            Context system = null;
+            for (String method : new String[]{"getSystemContext", "getSystemUiContext"}) {
+                try {
+                    Object candidate = thread.getClass().getMethod(method).invoke(thread);
+                    if (candidate instanceof Context) {
+                        system = (Context) candidate;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (system == null) return null;
+            return system.createPackageContext(pkg, Context.CONTEXT_IGNORE_SECURITY);
         } catch (Throwable t) {
             return null;
         }

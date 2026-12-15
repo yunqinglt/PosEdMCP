@@ -335,4 +335,22 @@ Once it is on, it can be paused here at any time but not deleted - and the rescu
     <string name="theme_mode_light">Theme: Light</string>
     <string name="theme_mode_system">Theme: System</string>
     <string name="theme_mode_dark">Theme: Dark</string>
+
+    <string name="about_update_available">Update %1$s available · tap to download</string>
+    <string name="about_update_downloading">Downloading the new APK</string>
+    <string name="about_update_download_started">Downloading PosEdMCP %1$s…</string>
+    <string name="action_export">Export</string>
+    <string name="action_import">Import</string>
+    <string name="share_chooser_title">Share export</string>
+    <string name="export_scripts_subject">PosEdMCP scripts</string>
+    <string name="export_hooks_subject">PosEdMCP hooks</string>
+    <string name="share_failed">Could not export: %1$s</string>
+    <string name="import_result_title">Import result</string>
+    <string name="import_reading_failed">Could not read the selected file: %1$s</string>
+    <string name="import_added">Added %1$d item(s).</string>
+    <string name="import_skipped">%1$d item(s) already existed.</string>
+    <string name="import_failed_count">%1$d item(s) failed:</string>
+    <string name="import_all_skipped">Nothing was added: every item already exists.</string>
+    <string name="dialog_delete_selected_title">Delete %1$d selected item(s)?</string>
+    <string name="dialog_delete_selected_body">This removes them from the library on this device.</string>
 </resources>

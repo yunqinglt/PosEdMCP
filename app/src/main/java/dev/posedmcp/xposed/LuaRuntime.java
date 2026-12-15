@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import org.luaj.vm2.Globals;
 import org.luaj.vm2.LoadState;
 import org.luaj.vm2.LuaError;
+import org.luaj.vm2.LuaString;
 import org.luaj.vm2.LuaTable;
 import org.luaj.vm2.LuaUserdata;
 import org.luaj.vm2.LuaValue;
@@ -1141,6 +1142,12 @@ public final class LuaRuntime {
         if (value == null) {
             return LuaValue.NIL;
         }
+        // Java byte[] is a binary string, not an array of Lua numbers. LuaJ's
+        // own CoerceJavaToLua agrees; keeping it as a Lua string lets it round
+        // trip back into a byte[] parameter without becoming an unusable table.
+        if (value instanceof byte[]) {
+            return LuaValue.valueOf((byte[]) value);
+        }
         if (value.getClass().isArray()) {
             int length = Array.getLength(value);
             if (length > MAX_ARRAY_ENTRIES) {
@@ -1153,8 +1160,8 @@ public final class LuaRuntime {
             }
             return table;
         }
-        if (value instanceof String) {
-            return LuaValue.valueOf((String) value);
+        if (value instanceof CharSequence) {
+            return LuaValue.valueOf(value.toString());
         }
         if (value instanceof Boolean) {
             return LuaValue.valueOf((Boolean) value);
@@ -1394,6 +1401,9 @@ public final class LuaRuntime {
                 if (type == CharSequence.class) {
                     return 90;
                 }
+                if (type == byte[].class) {
+                    return 90;
+                }
                 if (type == Object.class) {
                     return 20;
                 }
@@ -1421,7 +1431,48 @@ public final class LuaRuntime {
      * the way in, so handing it a Long for a long parameter is correct.
      */
     private static Object convert(LuaValue value, Class<?> type) {
+        if (type == byte[].class) {
+            return bytes(value);
+        }
+        // CharSequence is an interface, not a class LuaJ has a coercion entry
+        // for; hand the reflection layer the String it expects.
+        if (type == CharSequence.class) {
+            return value.isnil() ? null : value.tojstring();
+        }
         return CoerceLuaToJava.coerce(value, boxed(type));
+    }
+
+    /** Lua string or a table of byte values to a Java byte[], preserving all 256 values. */
+    private static byte[] bytes(LuaValue value) {
+        if (value.isnil()) {
+            return null;
+        }
+        if (value.isstring()) {
+            LuaString string = value.checkstring();
+            byte[] out = new byte[string.m_length];
+            System.arraycopy(string.m_bytes, string.m_offset, out, 0, string.m_length);
+            return out;
+        }
+        if (value.istable()) {
+            int length = value.length();
+            if (length > MAX_ARRAY_ENTRIES) {
+                throw new LuaError("byte table is too large (" + length + " entries)");
+            }
+            byte[] out = new byte[length];
+            for (int i = 0; i < length; i++) {
+                LuaValue item = value.get(i + 1);
+                if (!item.isnumber()) {
+                    throw new LuaError("byte[] table entry " + (i + 1) + " is not a number");
+                }
+                int number = item.toint();
+                if (number < -128 || number > 255) {
+                    throw new LuaError("byte[] table entry " + (i + 1) + " is outside byte range: " + number);
+                }
+                out[i] = (byte) number;
+            }
+            return out;
+        }
+        throw new LuaError("expected a Lua string or a table of byte values for a byte[] parameter");
     }
 
     private static Class<?> boxed(Class<?> type) {
