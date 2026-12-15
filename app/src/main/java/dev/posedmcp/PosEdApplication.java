@@ -9,6 +9,7 @@ public final class PosEdApplication extends Application {
         super.onCreate();
         if (getPackageName().equals(android.app.Application.getProcessName())) {
             ThemeMode.apply(this);
+            UpdateChecker.start(this);
         }
         DebugTimeline.initialize(this);
         Logx.initialize(this);

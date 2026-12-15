@@ -340,4 +340,22 @@
     <string name="theme_mode_light">主题：明亮</string>
     <string name="theme_mode_system">主题：跟随系统</string>
     <string name="theme_mode_dark">主题：黑暗</string>
+
+    <string name="about_update_available">发现新版本 %1$s · 点击下载更新</string>
+    <string name="about_update_downloading">正在下载新版本安装包</string>
+    <string name="about_update_download_started">正在下载 PosEdMCP %1$s…</string>
+    <string name="action_export">导出</string>
+    <string name="action_import">导入</string>
+    <string name="share_chooser_title">分享导出内容</string>
+    <string name="export_scripts_subject">PosEdMCP 脚本</string>
+    <string name="export_hooks_subject">PosEdMCP 钩子</string>
+    <string name="share_failed">导出失败：%1$s</string>
+    <string name="import_result_title">导入结果</string>
+    <string name="import_reading_failed">读取所选文件失败：%1$s</string>
+    <string name="import_added">已新增 %1$d 项。</string>
+    <string name="import_skipped">%1$d 项已存在，已跳过。</string>
+    <string name="import_failed_count">%1$d 项失败：</string>
+    <string name="import_all_skipped">没有新增条目：所有条目都已存在。</string>
+    <string name="dialog_delete_selected_title">删除选中的 %1$d 项？</string>
+    <string name="dialog_delete_selected_body">这会把它们从本机的库中移除。</string>
 </resources>

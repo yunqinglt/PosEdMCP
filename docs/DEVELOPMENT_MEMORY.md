@@ -1,6 +1,21 @@
 # PosEdMCP 开发记忆
 
-更新：2026-12-14。用户长期使用反馈，后续开发需延续。
+更新：2026-12-15。用户长期使用反馈，后续开发需延续。
+
+## 2026-12-15：1.1.14（versionCode 30）——分享导入导出、更新检查与 Lua 桥接
+
+- 脚本/钩子页支持长按条目进入多选（主 Navigation Bar 下沉、药丸编辑栏上浮），
+  通过 ACTION_SEND 导出 JSON、ACTION_OPEN_DOCUMENT 导入，标题右侧提供导入按钮。
+- `posedmcp-share` schema 1 序列化包含 producer 版本、目标应用包名/版本/SDK、
+  SHA-256 指纹；导入校验指纹与目标版本，钩子按具体条目多选，导入后默认关闭。
+- 关于页作者栏目定期抓取 GitHub Releases Atom 源，普通/Rootless 自动匹配各自标签与
+  APK 命名；有更新点击下载安装包（显式落到 `Download/PosEdMCP-<版本>[-rootless].apk`），
+  无更新仍打开仓库主页；切换版本类型重置更新缓存。新增 `REQUEST_INSTALL_PACKAGES`。
+- 修复可选中目标文本吞掉长按的问题（`emphasizedText` 不再可选择）。
+- Lua 桥接：Java `byte[]` 映射为 Lua 二进制字符串并与 Lua 字节表互转；
+  `CharSequence` 显式转换；注入子进程 `currentApplication()` 增加 `AppGlobals`
+  与系统 Context 创建包 Context 兜底。
+- 模拟器全套验证通过，主机回归与 lint 通过，两版 APK 已构建到 `dist/`；验证时无实机连接。
 
 ## 2026-12-14：1.1.13 热更新（versionCode 29）——钩子页切页卡顿
 

@@ -38,6 +38,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
@@ -53,6 +54,7 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.button.MaterialButtonToggleGroup;
 import com.google.android.material.button.MaterialSplitButton;
 import com.google.android.material.card.MaterialCardView;
+import com.google.android.material.checkbox.MaterialCheckBox;
 import com.google.android.material.color.DynamicColors;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -64,6 +66,9 @@ import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.shape.RelativeCornerSize;
 import com.google.android.material.shape.ShapeAppearanceModel;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -87,6 +92,7 @@ import dev.posedmcp.deploy.DeployClient;
 import dev.posedmcp.ipc.BridgeCredentials;
 import dev.posedmcp.mcp.McpTool;
 import dev.posedmcp.root.ProbeWindow;
+import dev.posedmcp.share.ShareCodec;
 import dev.posedmcp.state.HookGuard;
 import dev.posedmcp.state.HookStore;
 import dev.posedmcp.state.NativeInjectionStore;
@@ -102,6 +108,8 @@ public class MainActivity extends AppCompatActivity {
 
     private static final int REQUEST_NOTIFICATIONS = 100;
     private static final int REQUEST_EXPORT_LOGS = 101;
+    private static final int REQUEST_IMPORT_SCRIPTS = 102;
+    private static final int REQUEST_IMPORT_HOOKS = 103;
     private record Destination(int id, int label, int title, int icon) {}
 
     private static final Destination[] DESTINATIONS = {
@@ -121,11 +129,21 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout aboutContent;
     private ExtendedFloatingActionButton serviceFab;
     private TextView pageTitle;
+    private ImageButton importButton;
+    private ViewPager2 pager;
+    private FrostedNavigation navigationBar;
+    private FrostedEditBar editBar;
+    private FrameLayout.LayoutParams navParams;
+    private FrameLayout.LayoutParams editParams;
     private int selectedPage = R.id.page_service;
     private boolean lastServiceRunning;
     private boolean auxiliaryExpanded;
     private final Set<String> expandedApps = new LinkedHashSet<>();
     private final Set<String> expandedScripts = new LinkedHashSet<>();
+    private final Set<String> selectedScriptIds = new LinkedHashSet<>();
+    private final Set<String> selectedHookIds = new LinkedHashSet<>();
+    private boolean scriptSelecting;
+    private boolean hookSelecting;
 
     /** Reads hook/script state off the main thread; UI callbacks land on it. */
     private final ExecutorService pageIo = Executors.newSingleThreadExecutor(r -> {
@@ -202,6 +220,12 @@ public class MainActivity extends AppCompatActivity {
         prefs = Prefs.of(this);
         prefs.ensureTokens();
         BridgeCredentials.publish(this, prefs.bridgeToken(), prefs.bridgePort());
+        UpdateChecker.start(this);
+        UpdateChecker.setListener(() -> {
+            if (!isFinishing() && !isDestroyed() && selectedPage == R.id.page_about) {
+                renderAbout();
+            }
+        });
 
         statusContent = column();
         scriptsContent = column();
@@ -216,18 +240,27 @@ public class MainActivity extends AppCompatActivity {
         boolean rootless = getResources().getBoolean(R.bool.rootless_build);
         addBuildTitle(toolbar, rootless);
 
-        ViewPager2 pager = new ViewPager2(this);
+        pager = new ViewPager2(this);
         FrameLayout pages = new FrameLayout(this);
         pages.addView(pager, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        FrostedNavigation floatingBar = new FrostedNavigation(this, pager);
-        FrameLayout.LayoutParams navParams = new FrameLayout.LayoutParams(
+        navigationBar = new FrostedNavigation(this, pager);
+        navParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         navParams.setMargins(dp(18), 0, dp(18), dp(16));
-        pages.addView(floatingBar, navParams);
-        configurePager(pager, pageContents, floatingBar);
+        pages.addView(navigationBar, navParams);
+
+        editBar = new FrostedEditBar(this, pager);
+        editBar.setActions(this::confirmDeleteSelected, this::exportSelected);
+        editParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        editParams.setMargins(dp(18), 0, dp(18), dp(16));
+        editBar.setVisibility(View.GONE);
+        pages.addView(editBar, editParams);
+        configurePager(pager, pageContents, navigationBar);
 
         serviceFab = new ExtendedFloatingActionButton(this);
         serviceFab.setOnClickListener(v -> {
@@ -250,12 +283,35 @@ public class MainActivity extends AppCompatActivity {
         layout.setBackgroundColor(color(com.google.android.material.R.attr.colorSurface));
         layout.addView(toolbar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         pageTitle = headline(getString(DESTINATIONS[pageIndex(selectedPage)].title()));
-        layout.addView(pageTitle, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+        titleRow.addView(pageTitle, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        importButton = new ImageButton(this);
+        TypedValue importRipple = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless,
+                importRipple, true);
+        importButton.setBackgroundResource(importRipple.resourceId);
+        importButton.setScaleType(ImageView.ScaleType.CENTER);
+        importButton.setImageResource(R.drawable.ic_import);
+        importButton.setImageTintList(ColorStateList.valueOf(
+                color(com.google.android.material.R.attr.colorOnSurfaceVariant)));
+        importButton.setContentDescription(getString(R.string.action_import));
+        importButton.setTooltipText(getString(R.string.action_import));
+        importButton.setOnClickListener(v -> onImportClicked());
+        importButton.setVisibility(View.GONE);
+        LinearLayout.LayoutParams importParams = new LinearLayout.LayoutParams(dp(44), dp(44));
+        importParams.setMarginEnd(dp(12));
+        titleRow.addView(importButton, importParams);
+        layout.addView(titleRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
+
         layout.addView(pages, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 0, 1f));
-        floatingBar.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+        navigationBar.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
             int navTopInset = navParams.bottomMargin + b - t;
             int fabBottom = navTopInset + dp(12);
             if (fabParams.bottomMargin != fabBottom) {
@@ -275,10 +331,25 @@ public class MainActivity extends AppCompatActivity {
                     | WindowInsetsCompat.Type.displayCutout());
             view.setPadding(safe.left, safe.top, safe.right, 0);
             navParams.bottomMargin = safe.bottom + dp(16);
-            floatingBar.setLayoutParams(navParams);
+            navigationBar.setLayoutParams(navParams);
+            if (editParams != null) {
+                editParams.bottomMargin = safe.bottom + dp(16);
+                editBar.setLayoutParams(editParams);
+            }
             return WindowInsetsCompat.CONSUMED;
         });
         setContentView(layout);
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (scriptSelecting || hookSelecting) {
+                    exitSelection();
+                } else {
+                    finish();
+                }
+            }
+        });
 
         selectPage(selectedPage);
 
@@ -294,9 +365,15 @@ public class MainActivity extends AppCompatActivity {
         ScrollView[] pageViews = new ScrollView[contents.length];
         for (int i = 0; i < contents.length; i++) {
             pageViews[i] = scrolled(contents[i]);
-            pageViews[i].setOnScrollChangeListener((v, x, y, oldX, oldY) -> floatingBar.invalidate());
+            pageViews[i].setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+                floatingBar.invalidate();
+                if (editBar != null) editBar.invalidate();
+            });
             contents[i].addOnLayoutChangeListener(
-                    (v, l, t, r, b, oldL, oldT, oldR, oldB) -> floatingBar.invalidate());
+                    (v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                        floatingBar.invalidate();
+                        if (editBar != null) editBar.invalidate();
+                    });
         }
         pager.setAdapter(new RecyclerView.Adapter<RecyclerView.ViewHolder>() {
             @Override public int getItemCount() {
@@ -344,6 +421,7 @@ public class MainActivity extends AppCompatActivity {
         pager.registerOnPageChangeCallback(new ViewPager2.OnPageChangeCallback() {
             @Override public void onPageScrolled(int position, float offset, int offsetPixels) {
                 floatingBar.invalidate();
+                if (editBar != null) editBar.invalidate();
             }
 
             @Override public void onPageSelected(int position) {
@@ -552,6 +630,11 @@ public class MainActivity extends AppCompatActivity {
     private void selectPage(int page) {
         selectedPage = page;
         serviceFab.setVisibility(page == R.id.page_service ? View.VISIBLE : View.GONE);
+        if (importButton != null) {
+            boolean importing = page == R.id.page_scripts || page == R.id.page_hooks;
+            importButton.setVisibility(importing && !scriptSelecting && !hookSelecting
+                    ? View.VISIBLE : View.GONE);
+        }
         if (page != R.id.page_service) {
             ui.removeCallbacks(handoffTick);
             ui.removeCallbacks(a11yRecheck);
@@ -596,6 +679,10 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == REQUEST_IMPORT_SCRIPTS || request == REQUEST_IMPORT_HOOKS) {
+            handleImportResult(request, result, data);
+            return;
+        }
         if (request != REQUEST_EXPORT_LOGS) return;
         java.io.File source = pendingLogExport;
         pendingLogExport = null;
@@ -961,12 +1048,20 @@ public class MainActivity extends AppCompatActivity {
                 .setAllCornerSizes(new RelativeCornerSize(0.5f))
                 .build());
         avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout profile = listRow(PROFILE_ID, listSupportingText(PROJECT_URL), 0,
+        UpdateChecker.Info update = UpdateChecker.info(this);
+        boolean hasUpdate = update != null && update.available;
+        String supporting = hasUpdate
+                ? getString(R.string.about_update_available, update.version) + "\n" + PROJECT_URL
+                : PROJECT_URL;
+        LinearLayout profile = listRow(PROFILE_ID, listSupportingText(supporting), 0,
                 listIcon(R.drawable.ic_chevron));
         LinearLayout.LayoutParams avatarParams = new LinearLayout.LayoutParams(dp(88), dp(88));
         avatarParams.setMarginEnd(dp(16));
         profile.addView(avatar, 0, avatarParams);
-        addEntries(aboutContent, listEntry(profile, () -> openUrl(PROJECT_URL)));
+        addEntries(aboutContent, listEntry(profile, () -> {
+            if (hasUpdate) downloadUpdate(update);
+            else openUrl(PROJECT_URL);
+        }));
 
         aboutContent.addView(section(getString(R.string.about_framework)));
         TextView framework = title(frameworkLine());
@@ -1023,6 +1118,32 @@ public class MainActivity extends AppCompatActivity {
         } catch (Throwable t) {
             toast(getString(R.string.toast_no_app_for_url, url));
         }
+    }
+
+    private void downloadUpdate(UpdateChecker.Info update) {
+        try {
+            android.app.DownloadManager manager =
+                    getSystemService(android.app.DownloadManager.class);
+            if (manager != null && update.apkUrl != null && !update.apkUrl.isEmpty()) {
+                android.app.DownloadManager.Request request =
+                        new android.app.DownloadManager.Request(Uri.parse(update.apkUrl));
+                request.setMimeType("application/vnd.android.package-archive");
+                request.setTitle("PosEdMCP " + update.version);
+                request.setDescription(getString(R.string.about_update_downloading));
+                request.setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS,
+                        "PosEdMCP-" + update.version
+                                + (getResources().getBoolean(R.bool.rootless_build)
+                                ? "-rootless" : "") + ".apk");
+                request.setNotificationVisibility(
+                        android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                manager.enqueue(request);
+                toast(getString(R.string.about_update_download_started, update.version));
+                return;
+            }
+        } catch (Throwable t) {
+            Logx.w("update download failed: " + t);
+        }
+        openUrl(update.apkUrl != null && !update.apkUrl.isEmpty() ? update.apkUrl : PROJECT_URL);
     }
 
     // ---- service page ------------------------------------------------------
@@ -1473,7 +1594,7 @@ public class MainActivity extends AppCompatActivity {
             final String signature;
             try {
                 scripts = ScriptStore.of(this).all();
-                signature = scriptSignature(scripts);
+                signature = scriptSignature(scripts, scriptSelecting, selectedScriptIds);
             } catch (Throwable t) {
                 Logx.w("could not read the script library: " + t);
                 return;
@@ -1492,12 +1613,14 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private static String scriptSignature(List<SavedScript> scripts) {
-        StringBuilder signature = new StringBuilder();
+    private static String scriptSignature(List<SavedScript> scripts, boolean selecting,
+            Set<String> selected) {
+        StringBuilder signature = new StringBuilder().append(selecting).append('\n');
         for (SavedScript script : scripts) {
             signature.append(script.id).append('|').append(script.updatedAt).append('|')
                     .append(script.lastRunAt).append('|').append(script.lastRunOk).append('|')
-                    .append(script.lastOutcome).append('\n');
+                    .append(script.lastOutcome).append('|').append(selected.contains(script.id))
+                    .append('\n');
         }
         return signature.toString();
     }
@@ -1514,9 +1637,40 @@ public class MainActivity extends AppCompatActivity {
                 R.plurals.scripts_count, scripts.size(), scripts.size())));
         ListItemLayout[] entries = new ListItemLayout[scripts.size()];
         for (int i = 0; i < scripts.size(); i++) {
-            entries[i] = scriptEntry(scripts.get(i));
+            SavedScript script = scripts.get(i);
+            entries[i] = scriptSelecting
+                    ? selectionRow(script.name, script.packageName
+                            + (TextUtils.isEmpty(script.effect) ? "" : "\n" + script.effect),
+                            selectedScriptIds.contains(script.id),
+                            () -> toggleScriptSelection(script.id))
+                    : scriptEntry(script);
         }
         addEntries(scriptsContent, entries);
+    }
+
+    private ListItemLayout selectionRow(String label, String supporting, boolean checked,
+            Runnable toggle) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.HORIZONTAL);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = dp(16);
+        content.setPadding(pad, dp(10), pad, dp(10));
+        MaterialCheckBox box = new MaterialCheckBox(this);
+        box.setChecked(checked);
+        box.setClickable(false);
+        box.setFocusable(false);
+        content.addView(box, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.addView(title(label));
+        if (supporting != null && !supporting.isEmpty()) {
+            text.addView(listSupportingText(supporting));
+        }
+        LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.setMarginStart(dp(8));
+        content.addView(text, textParams);
+        return listEntry(content, toggle);
     }
 
     private ListItemLayout scriptEntry(SavedScript script) {
@@ -1539,7 +1693,7 @@ public class MainActivity extends AppCompatActivity {
         run.setContentDescription(getString(R.string.action_run_script, script.name));
         run.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
         return drawer(scriptsContent, script.name, script.packageName, run, details,
-                expandedScripts, script.id);
+                () -> beginScriptSelection(script), expandedScripts, script.id);
     }
 
     private String lastRunLine(SavedScript script) {
@@ -1699,6 +1853,264 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    // ---- selection, import and export --------------------------------------
+
+    private boolean selecting() {
+        return scriptSelecting || hookSelecting;
+    }
+
+    private void beginScriptSelection(SavedScript script) {
+        if (hookSelecting) return;
+        scriptSelecting = true;
+        selectedScriptIds.clear();
+        selectedScriptIds.add(script.id);
+        updateSelectionChrome();
+        renderScripts();
+    }
+
+    private void toggleScriptSelection(String id) {
+        if (selectedScriptIds.contains(id)) selectedScriptIds.remove(id);
+        else selectedScriptIds.add(id);
+        if (selectedScriptIds.isEmpty()) {
+            exitSelection();
+        } else {
+            renderScripts();
+        }
+    }
+
+    private void beginHookSelection(SavedHook hook) {
+        if (scriptSelecting) return;
+        hookSelecting = true;
+        selectedHookIds.clear();
+        selectedHookIds.add(hook.id);
+        updateSelectionChrome();
+        renderHooks();
+    }
+
+    private void toggleHookSelection(String id) {
+        if (selectedHookIds.contains(id)) selectedHookIds.remove(id);
+        else selectedHookIds.add(id);
+        if (selectedHookIds.isEmpty()) {
+            exitSelection();
+        } else {
+            renderHooks();
+        }
+    }
+
+    private void exitSelection() {
+        if (!scriptSelecting && !hookSelecting) return;
+        scriptSelecting = false;
+        hookSelecting = false;
+        selectedScriptIds.clear();
+        selectedHookIds.clear();
+        updateSelectionChrome();
+        if (selectedPage == R.id.page_scripts) renderScripts();
+        else if (selectedPage == R.id.page_hooks) renderHooks();
+    }
+
+    private void updateSelectionChrome() {
+        if (navigationBar == null || editBar == null) return;
+        boolean active = scriptSelecting || hookSelecting;
+        int travel = dp(130);
+        if (pager != null) pager.setUserInputEnabled(!active);
+        if (importButton != null) {
+            boolean importing = selectedPage == R.id.page_scripts
+                    || selectedPage == R.id.page_hooks;
+            importButton.setVisibility(active || !importing ? View.GONE : View.VISIBLE);
+        }
+        navigationBar.animate().cancel();
+        editBar.animate().cancel();
+        if (active) {
+            if (navigationBar.getVisibility() == View.VISIBLE) {
+                navigationBar.animate().translationY(travel).alpha(0f).setDuration(200)
+                        .withEndAction(() -> navigationBar.setVisibility(View.INVISIBLE)).start();
+            }
+            editBar.setVisibility(View.VISIBLE);
+            editBar.setTranslationY(travel);
+            editBar.setAlpha(0f);
+            editBar.animate().translationY(0f).alpha(1f).setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        } else {
+            if (editBar.getVisibility() == View.VISIBLE) {
+                editBar.animate().translationY(travel).alpha(0f).setDuration(200)
+                        .withEndAction(() -> editBar.setVisibility(View.GONE)).start();
+            }
+            navigationBar.setVisibility(View.VISIBLE);
+            navigationBar.setTranslationY(travel);
+            navigationBar.setAlpha(0f);
+            navigationBar.animate().translationY(0f).alpha(1f).setDuration(220)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        }
+    }
+
+    private void confirmDeleteSelected() {
+        int count = scriptSelecting ? selectedScriptIds.size() : selectedHookIds.size();
+        if (count == 0) return;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getString(R.string.dialog_delete_selected_title, count))
+                .setMessage(R.string.dialog_delete_selected_body)
+                .setPositiveButton(R.string.action_delete, (dialog, which) -> deleteSelected())
+                .setNegativeButton(R.string.action_cancel, null)
+                .show();
+    }
+
+    private void deleteSelected() {
+        if (scriptSelecting) {
+            ScriptStore store = ScriptStore.of(this);
+            for (String id : new ArrayList<>(selectedScriptIds)) store.delete(id);
+        } else if (hookSelecting) {
+            HookStore store = HookStore.of(this);
+            List<SavedHook> removed = new ArrayList<>();
+            for (String id : new ArrayList<>(selectedHookIds)) {
+                SavedHook hook = store.byId(id);
+                if (hook != null) {
+                    removed.add(hook);
+                    store.delete(id);
+                }
+            }
+            McpService service = McpService.instance();
+            if (!removed.isEmpty() && service != null && service.isRunning()) {
+                new Thread(() -> {
+                    for (SavedHook hook : removed) {
+                        try {
+                            service.disarmHook(hook);
+                        } catch (Throwable t) {
+                            Logx.w("could not disarm " + hook.target() + ": " + t);
+                        }
+                    }
+                }, "posedmcp-disarm-selected").start();
+            }
+        }
+        exitSelection();
+    }
+
+    private void exportSelected() {
+        try {
+            final String json;
+            final int subject;
+            if (scriptSelecting) {
+                List<SavedScript> chosen = new ArrayList<>();
+                for (SavedScript script : ScriptStore.of(this).all()) {
+                    if (selectedScriptIds.contains(script.id)) chosen.add(script);
+                }
+                json = ShareCodec.exportScripts(this, chosen);
+                subject = R.string.export_scripts_subject;
+            } else if (hookSelecting) {
+                List<SavedHook> chosen = new ArrayList<>();
+                for (SavedHook hook : HookStore.of(this).all()) {
+                    if (selectedHookIds.contains(hook.id)) chosen.add(hook);
+                }
+                json = ShareCodec.exportHooks(this, chosen);
+                subject = R.string.export_hooks_subject;
+            } else {
+                return;
+            }
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_SUBJECT, getString(subject))
+                    .putExtra(Intent.EXTRA_TEXT, json);
+            startActivity(Intent.createChooser(send, getString(R.string.share_chooser_title)));
+            exitSelection();
+        } catch (Throwable t) {
+            toast(getString(R.string.share_failed, messageOf(t)));
+        }
+    }
+
+    private void onImportClicked() {
+        if (selecting()) return;
+        boolean hooks = selectedPage == R.id.page_hooks;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES,
+                new String[]{"application/json", "text/plain"});
+        try {
+            startActivityForResult(intent,
+                    hooks ? REQUEST_IMPORT_HOOKS : REQUEST_IMPORT_SCRIPTS);
+        } catch (Throwable t) {
+            toast(getString(R.string.import_reading_failed, messageOf(t)));
+        }
+    }
+
+    private void handleImportResult(int request, int result, Intent data) {
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        final boolean hooks = request == REQUEST_IMPORT_HOOKS;
+        final Uri uri = data.getData();
+        new Thread(() -> {
+            try {
+                String text = readImportText(uri);
+                ShareCodec.Result imported = hooks
+                        ? ShareCodec.importHooks(this, text)
+                        : ShareCodec.importScripts(this, text);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    showImportResult(imported);
+                    if (hooks) renderHooks();
+                    else renderScripts();
+                });
+            } catch (Throwable t) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    new MaterialAlertDialogBuilder(this)
+                            .setTitle(R.string.import_result_title)
+                            .setMessage(getString(R.string.import_reading_failed, messageOf(t)))
+                            .setPositiveButton(R.string.action_close, null)
+                            .show();
+                });
+            }
+        }, "posedmcp-import").start();
+    }
+
+    private String readImportText(Uri uri) throws Exception {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new java.io.IOException("empty stream");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int limit = ShareCodec.MAX_CHARS * 4 + 1;
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                if (out.size() + n > limit) {
+                    throw new java.io.IOException("file is too large");
+                }
+                out.write(buffer, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void showImportResult(ShareCodec.Result result) {
+        StringBuilder message = new StringBuilder();
+        if (result.added > 0) {
+            message.append(getString(R.string.import_added, result.added)).append('\n');
+        }
+        if (result.skipped > 0) {
+            message.append(getString(R.string.import_skipped, result.skipped)).append('\n');
+        }
+        if (result.added == 0 && result.skipped > 0 && result.errors.isEmpty()) {
+            message.append(getString(R.string.import_all_skipped)).append('\n');
+        }
+        if (!result.errors.isEmpty()) {
+            message.append(getString(R.string.import_failed_count, result.errors.size()))
+                    .append('\n');
+            int shown = Math.min(result.errors.size(), 12);
+            for (int i = 0; i < shown; i++) {
+                message.append("• ").append(result.errors.get(i)).append('\n');
+            }
+            if (result.errors.size() > shown) message.append("…\n");
+        }
+        if (message.length() == 0) message.append(getString(R.string.import_all_skipped));
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.import_result_title)
+                .setMessage(message.toString().trim())
+                .setPositiveButton(R.string.action_close, null)
+                .show();
+    }
+
+    private static String messageOf(Throwable t) {
+        String message = t.getMessage();
+        return message == null ? t.toString() : message;
+    }
+
     // ---- hooks tab ---------------------------------------------------------
 
     private static final class HookGroup {
@@ -1784,11 +2196,13 @@ public class MainActivity extends AppCompatActivity {
         }
         List<HookGroup> groups = new ArrayList<>(byPackage.size());
         StringBuilder signature = new StringBuilder();
-        signature.append(suspension).append('|').append(guardInstalled);
+        signature.append(suspension).append('|').append(guardInstalled)
+                .append('|').append(hookSelecting);
         for (SavedHook hook : all) {
             signature.append(hook.id).append('|').append(hook.updatedAt).append('|')
                     .append(hook.enabled).append('|').append(hook.lastAppliedAt).append('|')
-                    .append(hook.lastError).append('\n');
+                    .append(hook.lastError).append('|').append(selectedHookIds.contains(hook.id))
+                    .append('\n');
         }
         for (JSONObject load : nativeLoads) signature.append(load).append('\n');
         for (Map.Entry<String, List<SavedHook>> entry : byPackage.entrySet()) {
@@ -1813,6 +2227,30 @@ public class MainActivity extends AppCompatActivity {
         } else {
             hooksContent.addView(caption(getString(model.guardInstalled
                     ? R.string.hooks_guard_installed : R.string.hooks_guard_missing)));
+        }
+
+        if (hookSelecting) {
+            hooksContent.addView(section(getResources().getQuantityString(
+                    R.plurals.apps_count, model.groups.size(), model.groups.size())));
+            for (HookGroup group : model.groups) {
+                TextView heading = title(group.label);
+                LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                headingParams.topMargin = dp(14);
+                hooksContent.addView(heading, headingParams);
+                hooksContent.addView(caption(group.pkg));
+                ListItemLayout[] rows = new ListItemLayout[group.hooks.size()];
+                for (int i = 0; i < group.hooks.size(); i++) {
+                    SavedHook hook = group.hooks.get(i);
+                    String supporting = hook.effect == null || hook.effect.isEmpty()
+                            ? statusLine(hook) : hook.effect;
+                    rows[i] = selectionRow(hook.target(), supporting,
+                            selectedHookIds.contains(hook.id),
+                            () -> toggleHookSelection(hook.id));
+                }
+                addEntries(hooksContent, rows);
+            }
+            return;
         }
 
         // Native loads are process-lifetime operations rather than persistent
@@ -1923,6 +2361,10 @@ public class MainActivity extends AppCompatActivity {
         actions.addView(outlinedButton(getString(R.string.action_delete),
                 v -> confirmDeleteHook(hook)));
         block.addView(actions);
+        block.setOnLongClickListener(v -> {
+            beginHookSelection(hook);
+            return true;
+        });
         return block;
     }
 
@@ -2165,12 +2607,22 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private TextView emphasizedText(String value) {
-        TextView text = monoBlock(value);
+        TextView text = new TextView(this);
+        text.setText(value);
+        text.setTextAppearance(com.google.android.material.R.style
+                .TextAppearance_Material3_BodySmall);
+        text.setTypeface(Typeface.MONOSPACE);
         text.setTextColor(color(com.google.android.material.R.attr.colorOnSecondaryContainer));
         GradientDrawable background = new GradientDrawable();
         background.setColor(color(com.google.android.material.R.attr.colorSecondaryContainer));
         background.setCornerRadius(dp(12));
         text.setBackground(background);
+        int p = dp(12);
+        text.setPadding(p, p, p, p);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        text.setLayoutParams(lp);
         return text;
     }
 
@@ -2288,7 +2740,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private ListItemLayout drawer(LinearLayout list, String label, String supporting, View action,
-            LinearLayout details, Set<String> expandedItems, String key) {
+            LinearLayout details, Runnable onLongPress, Set<String> expandedItems, String key) {
         LinearLayout trailing = new LinearLayout(this);
         trailing.setGravity(Gravity.CENTER_VERTICAL);
         if (action != null) trailing.addView(action);
@@ -2313,7 +2765,24 @@ public class MainActivity extends AppCompatActivity {
             if (!expanded) expandedItems.remove(key);
             updateDrawer(header, arrow, details, expanded);
         });
-        return listEntry(content, null);
+        if (onLongPress != null) {
+            header.setOnLongClickListener(v -> {
+                onLongPress.run();
+                return true;
+            });
+            content.setOnLongClickListener(v -> {
+                onLongPress.run();
+                return true;
+            });
+        }
+        ListItemLayout entry = listEntry(content, null);
+        if (onLongPress != null) {
+            entry.setOnLongClickListener(v -> {
+                onLongPress.run();
+                return true;
+            });
+        }
+        return entry;
     }
 
     /**
