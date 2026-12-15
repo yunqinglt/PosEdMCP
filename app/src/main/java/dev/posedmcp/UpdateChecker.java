@@ -30,7 +30,8 @@ public final class UpdateChecker {
     private static final String RELEASES_PAGE =
             "https://github.com/yunqinglt/PosEdMCP/releases";
     private static final String PREFS = "updater";
-    private static final long CHECK_INTERVAL_HOURS = 6L;
+    private static final long CHECK_INTERVAL_SECONDS = 6L * 60L * 60L;
+    private static final long RETRY_SECONDS = 15L * 60L;
     private static final int MAX_RESPONSE_BYTES = 512 * 1024;
 
     public static final class Info {
@@ -69,13 +70,27 @@ public final class UpdateChecker {
             t.setDaemon(true);
             return t;
         });
-        executor.scheduleWithFixedDelay(() -> {
-            try {
-                check(app);
-            } catch (Throwable t) {
-                Logx.w("update check failed: " + t);
+        Runnable task = new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    ok = check(app);
+                } catch (Throwable t) {
+                    Logx.w("update check failed: " + t);
+                }
+                ScheduledExecutorService current = executor;
+                if (current != null && !current.isShutdown()) {
+                    try {
+                        current.schedule(this, ok ? CHECK_INTERVAL_SECONDS : RETRY_SECONDS,
+                                TimeUnit.SECONDS);
+                    } catch (Throwable ignored) {
+                        // Shutting down.
+                    }
+                }
             }
-        }, 0L, CHECK_INTERVAL_HOURS, TimeUnit.HOURS);
+        };
+        executor.schedule(task, 0L, TimeUnit.SECONDS);
     }
 
     /** Cached result for this edition, or null when it has not been checked. */
@@ -93,7 +108,7 @@ public final class UpdateChecker {
         return new Info(available, version, apkUrl, sp.getString("release_url", ""), checkedAt);
     }
 
-    private static void check(Context context) throws Exception {
+    private static boolean check(Context context) throws Exception {
         SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String currentEdition = edition(context);
         if (!currentEdition.equals(sp.getString("edition", ""))) {
@@ -102,14 +117,14 @@ public final class UpdateChecker {
             sp.edit().clear().putString("edition", currentEdition).apply();
         }
         long now = System.currentTimeMillis();
-        if (now - sp.getLong("attempt_at", 0L) < TimeUnit.HOURS.toMillis(CHECK_INTERVAL_HOURS)) {
-            return;
+        if (now - sp.getLong("attempt_at", 0L) < TimeUnit.SECONDS.toMillis(CHECK_INTERVAL_SECONDS)) {
+            return true;
         }
-        sp.edit().putLong("attempt_at", now).apply();
         boolean rootless = context.getResources().getBoolean(R.bool.rootless_build);
         Info found = fetch(rootless, currentVersion(context));
         SharedPreferences.Editor edit = sp.edit()
                 .putString("edition", currentEdition)
+                .putLong("attempt_at", now)
                 .putLong("checked_at", System.currentTimeMillis());
         if (found != null && found.available) {
             edit.putString("version", found.version)
@@ -123,6 +138,7 @@ public final class UpdateChecker {
         if (callback != null) {
             new Handler(Looper.getMainLooper()).post(callback);
         }
+        return true;
     }
 
     private static Info fetch(boolean rootless, String currentVersion) throws Exception {

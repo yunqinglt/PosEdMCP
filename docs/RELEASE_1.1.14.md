@@ -19,6 +19,7 @@
 
 - 应用定期读取 GitHub Releases Atom 源；发现新版本时在作者栏目加入“发现新版本 x · 点击下载更新”提示，点击启用下载管理器的安装包下载。
 - 普通版与 Rootless 自动各自匹配本版本的 release 标签与 APK 命名，不会互相串版；切换版本类型会清空另一版本的检查缓存。
+- 抓取失败不会把下一次检查锁定 6 小时：约 15 分钟后重试，应用下次启动时也会重试。
 - 没有新版本时点击仍打开 GitHub 仓库主页。
 - 声明 `REQUEST_INSTALL_PACKAGES` 权限，更新包保存为 `Download/PosEdMCP-<版本>[-rootless].apk`。
 
@@ -38,7 +39,12 @@
   - 更新下载实际落盘为 `Download/PosEdMCP-<版本>.apk`，无更新时仅显示仓库主页链接；
   - 删除所选脚本/钩子并确认生效。
 - `:app:assembleDebug` 与 `:app:lintDebug` 通过；两版 1.1.14 / versionCode 30 APK 已构建到 `dist/`。
-- 本机验证时没有连接实机（`adb devices` 仅有模拟器），实机安装验证待设备连接后进行。
+- 实机 PLR110 / Android 16 / LSPosed 1.10.2（普通版覆盖安装 1.1.13 → 1.1.14）：
+  - 应用启动与服务运行正常，无障碍设置保留，桥接进程在线（含系统、QQ 多进程、小米健康多进程）；
+  - 脚本页长按多选、导出 Share Sheet 预览完整 `posedmcp-share` JSON 正常；
+  - 关于页正常显示 LSPosed 1.10.2 / classic hooks，真实抓取 GitHub Releases 成功（1.1.14 无更新）；
+  - 在 `com.mi.health:pushservice` 子进程执行 `lua_exec`：`app.context()` 非空且能取到进程名，`byte[]` 往返为 Lua 字符串并可作为 `byte[]` 参数反射调用，`CharSequence` 参数调用正常；
+  - 未重启设备：已在运行的旧进程（含 system_server）仍使用更新前加载的模块代码，新启动进程加载 1.1.14，重启后系统侧全部生效。
 
 ## 边界
 
