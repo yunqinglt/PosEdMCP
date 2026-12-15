@@ -15,7 +15,11 @@
 - Lua 桥接：Java `byte[]` 映射为 Lua 二进制字符串并与 Lua 字节表互转；
   `CharSequence` 显式转换；注入子进程 `currentApplication()` 增加 `AppGlobals`
   与系统 Context 创建包 Context 兜底。
-- 模拟器全套验证通过，主机回归与 lint 通过，两版 APK 已构建到 `dist/`；验证时无实机连接。
+- 模拟器全套验证通过，主机回归与 lint 通过，两版 APK 已构建到 `dist/`。
+- 实机 PLR110 / Android 16 / LSPosed 1.10.2 覆盖安装 1.1.14 验证：服务与钩子恢复、脚本多选与导出、
+  关于页真实更新检查（无更新）、`com.mi.health:pushservice` 子进程 `app.context()` 非空及
+  `byte[]`/`CharSequence` 反射往返均通过；未重启设备，旧进程仍运行旧模块代码。
+- 更新检查失败后不再写 6 小时冷却：改为约 15 分钟后重试，下次启动也会立即重试。
 
 ## 2026-12-14：1.1.13 热更新（versionCode 29）——钩子页切页卡顿
 
