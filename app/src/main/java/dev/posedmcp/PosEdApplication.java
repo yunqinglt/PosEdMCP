@@ -7,6 +7,9 @@ import dev.posedmcp.diagnostics.DebugTimeline;
 public final class PosEdApplication extends Application {
     @Override public void onCreate() {
         super.onCreate();
+        if (getPackageName().equals(android.app.Application.getProcessName())) {
+            ThemeMode.apply(this);
+        }
         DebugTimeline.initialize(this);
         Logx.initialize(this);
         dev.posedmcp.root.RootShell.initialize(this);
