@@ -1,5 +1,7 @@
 package dev.posedmcp;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -23,11 +25,13 @@ import android.transition.TransitionManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewAnimationUtils;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -210,11 +214,7 @@ public class MainActivity extends AppCompatActivity {
 
         MaterialToolbar toolbar = new MaterialToolbar(this);
         boolean rootless = getResources().getBoolean(R.bool.rootless_build);
-        if (rootless || BuildConfig.DIAGNOSTIC_BUILD) {
-            addBuildTitle(toolbar, rootless);
-        } else {
-            toolbar.setTitle(R.string.app_name);
-        }
+        addBuildTitle(toolbar, rootless);
 
         ViewPager2 pager = new ViewPager2(this);
         FrameLayout pages = new FrameLayout(this);
@@ -399,9 +399,110 @@ public class MainActivity extends AppCompatActivity {
                     com.google.android.material.R.attr.colorTertiaryContainer,
                     com.google.android.material.R.attr.colorOnTertiaryContainer);
         }
+
+        ImageButton themeButton = new ImageButton(this);
+        TypedValue ripple = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
+        themeButton.setBackgroundResource(ripple.resourceId);
+        themeButton.setScaleType(ImageView.ScaleType.CENTER);
+        updateThemeButton(themeButton, ThemeMode.read(this));
+        LinearLayout.LayoutParams themeParams = new LinearLayout.LayoutParams(dp(40), dp(40));
+        themeParams.setMarginStart(dp(4));
+        heading.addView(themeButton, themeParams);
+        themeButton.setOnClickListener(v -> cycleTheme(themeButton));
+
         toolbar.addView(heading, new androidx.appcompat.widget.Toolbar.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.START | Gravity.CENTER_VERTICAL));
+    }
+
+    private void updateThemeButton(ImageButton button, String mode) {
+        button.setImageResource(ThemeMode.iconRes(mode));
+        button.setImageTintList(ColorStateList.valueOf(
+                color(com.google.android.material.R.attr.colorOnSurfaceVariant)));
+        String label = getString(ThemeMode.labelRes(mode));
+        button.setContentDescription(label);
+        button.setTooltipText(label);
+    }
+
+    private void cycleTheme(ImageButton button) {
+        String current = ThemeMode.read(this);
+        String next = ThemeMode.next(current);
+        if (ThemeMode.isDark(this, current) == ThemeMode.isDark(this, next)) {
+            // The mode changed (for example light -> system on a light phone)
+            // but the palette did not; no flash, just remember the new mode.
+            ThemeMode.setAndApply(this, next);
+            updateThemeButton(button, next);
+            return;
+        }
+        animateThemeChange(button, next);
+    }
+
+    /**
+     * A circular reveal from the toggle button to the whole window, then the
+     * activity is recreated with the new palette. Only run when the palette
+     * actually changes, so choosing "system" on a matching system stays quiet.
+     */
+    private void animateThemeChange(ImageButton button, String next) {
+        final View decor = getWindow().getDecorView();
+        if (!(decor instanceof ViewGroup)) {
+            ThemeMode.setAndApply(this, next);
+            return;
+        }
+        button.setEnabled(false);
+        final ViewGroup container = (ViewGroup) decor;
+        final View reveal = new View(this);
+        reveal.setBackgroundColor(MaterialColors.getColor(
+                root != null ? root : decor,
+                com.google.android.material.R.attr.colorPrimaryContainer));
+        container.addView(reveal, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        reveal.post(() -> {
+            int[] location = new int[2];
+            button.getLocationInWindow(location);
+            float cx = location[0] + button.getWidth() / 2f;
+            float cy = location[1] + button.getHeight() / 2f;
+            int width = container.getWidth();
+            int height = container.getHeight();
+            float radius = 0f;
+            float[][] corners = {{0, 0}, {width, 0}, {0, height}, {width, height}};
+            for (float[] corner : corners) {
+                radius = Math.max(radius,
+                        (float) Math.hypot(corner[0] - cx, corner[1] - cy));
+            }
+            try {
+                Animator animator = ViewAnimationUtils.createCircularReveal(
+                        reveal, Math.round(cx), Math.round(cy), 0f, radius);
+                animator.setDuration(360L);
+                animator.setInterpolator(new DecelerateInterpolator());
+                animator.addListener(new AnimatorListenerAdapter() {
+                    private boolean cancelled;
+
+                    @Override
+                    public void onAnimationCancel(Animator animation) {
+                        cancelled = true;
+                    }
+
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        if (cancelled || isFinishing() || isDestroyed()) {
+                            button.setEnabled(true);
+                            return;
+                        }
+                        updateThemeButton(button, next);
+                        ThemeMode.setAndApply(MainActivity.this, next);
+                        button.setEnabled(true);
+                    }
+                });
+                animator.start();
+            } catch (Throwable t) {
+                // A reveal is decoration; never let it block the theme change.
+                container.removeView(reveal);
+                updateThemeButton(button, next);
+                ThemeMode.setAndApply(MainActivity.this, next);
+                button.setEnabled(true);
+            }
+        });
     }
 
     private void addBuildBadge(LinearLayout heading, int label, int background, int foreground) {

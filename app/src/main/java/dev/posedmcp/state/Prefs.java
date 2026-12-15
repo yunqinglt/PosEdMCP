@@ -32,6 +32,7 @@ public final class Prefs {
     private static final String KEY_PROBE_WINDOW = "probe_window";
     private static final String KEY_PROBE_FREEZE_SECONDS = "probe_freeze_seconds";
     private static final String KEY_PROBE_STATE = "probe_state";
+    private static final String KEY_THEME_MODE = "theme_mode";
 
     /** How far the boot wall-clock has to move before it counts as a reboot. */
     private static final long BOOT_SLACK_MS = 120_000L;
@@ -278,5 +279,16 @@ public final class Prefs {
 
     public void clearProbeState() {
         sp.edit().remove(KEY_PROBE_STATE).commit();
+    }
+
+    // ---- theme -------------------------------------------------------------
+
+    /** "system", "light" or "dark"; callers normalise unknown values. */
+    public String themeMode() {
+        return sp.getString(KEY_THEME_MODE, "system");
+    }
+
+    public void setThemeMode(String mode) {
+        sp.edit().putString(KEY_THEME_MODE, mode).apply();
     }
 }

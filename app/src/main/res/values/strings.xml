@@ -332,4 +332,7 @@ Once it is on, it can be paused here at any time but not deleted - and the rescu
     <string name="script_output_result_ok">— PosEdMCP: script finished successfully · %1$d ms · %2$d instructions</string>
     <string name="script_output_result_error">— PosEdMCP: script finished with an error · %1$d ms · %2$d instructions\n%3$s</string>
     <string name="script_output_result_unknown">— PosEdMCP: script did not finish · %1$d ms\n%2$s</string>
+    <string name="theme_mode_light">Theme: Light</string>
+    <string name="theme_mode_system">Theme: System</string>
+    <string name="theme_mode_dark">Theme: Dark</string>
 </resources>

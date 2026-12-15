@@ -65,6 +65,11 @@ public final class ScriptOutputActivity extends AppCompatActivity {
                     toolbar, com.google.android.material.R.attr.colorOnSurface));
         }
         toolbar.inflateMenu(R.menu.script_output);
+        MenuItem copy = toolbar.getMenu().findItem(R.id.action_copy_output);
+        if (copy != null && copy.getIcon() != null) {
+            copy.getIcon().setTint(MaterialColors.getColor(
+                    toolbar, com.google.android.material.R.attr.colorOnSurface));
+        }
         toolbar.setOnMenuItemClickListener(this::onMenuItem);
 
         TextView body = new TextView(this);

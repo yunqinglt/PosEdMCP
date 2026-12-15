@@ -337,4 +337,7 @@
     <string name="script_output_result_ok">— PosEdMCP：脚本运行结束（成功） · %1$d ms · %2$d 条指令</string>
     <string name="script_output_result_error">— PosEdMCP：脚本运行结束（失败） · %1$d ms · %2$d 条指令\n%3$s</string>
     <string name="script_output_result_unknown">— PosEdMCP：脚本未能结束（可能卡住或结果未知） · %1$d ms\n%2$s</string>
+    <string name="theme_mode_light">主题：明亮</string>
+    <string name="theme_mode_system">主题：跟随系统</string>
+    <string name="theme_mode_dark">主题：黑暗</string>
 </resources>
