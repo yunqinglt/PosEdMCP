@@ -267,6 +267,49 @@ public final class BridgeServer {
         return results;
     }
 
+    /** A result together with the exact process that actually executed it. */
+    public static final class Routed {
+        public final String process;
+        public final JSONObject result;
+
+        Routed(String process, JSONObject result) {
+            this.process = process;
+            this.result = result;
+        }
+    }
+
+    /**
+     * Routes to an explicitly selected process, or preserves the old any-peer
+     * fallback when {@code requestedProcess} is empty.
+     *
+     * <p>An explicit selector is resolved against this package's live peers and
+     * sent only to that key. It must not fall through to a sibling process when
+     * the chosen one died: that silent switch is exactly what made lua_exec land
+     * in appbrand0 when the caller needed the main process.
+     */
+    public Routed requestRouted(String pkg, String requestedProcess, String op,
+            JSONObject args, long timeoutMs) throws IOException {
+        List<String> keys = peerKeys(pkg);
+        String selected = PeerSelection.resolve(pkg, requestedProcess, keys);
+        if (!selected.isEmpty()) {
+            return new Routed(selected, request(selected, op, args, timeoutMs));
+        }
+        if (keys.isEmpty()) {
+            throw new IOException("no bridge peer connected for '" + pkg + "'");
+        }
+        IOException last = null;
+        for (String key : keys) {
+            try {
+                return new Routed(key, request(key, op, args, timeoutMs));
+            } catch (UncertainRequestException e) {
+                throw e;
+            } catch (IOException e) {
+                last = e;
+            }
+        }
+        throw last == null ? new IOException("no bridge peer answered for '" + pkg + "'") : last;
+    }
+
     /**
      * Sends an op to whichever of a package's processes can serve it.
      *
@@ -276,21 +319,7 @@ public final class BridgeServer {
      */
     public JSONObject requestAnyProcess(String pkg, String op, JSONObject args, long timeoutMs)
             throws IOException {
-        List<String> keys = peerKeys(pkg);
-        if (keys.isEmpty()) {
-            throw new IOException("no bridge peer connected for '" + pkg + "'");
-        }
-        IOException last = null;
-        for (String key : keys) {
-            try {
-                return request(key, op, args, timeoutMs);
-            } catch (UncertainRequestException e) {
-                throw e;
-            } catch (IOException e) {
-                last = e;
-            }
-        }
-        throw last == null ? new IOException("no bridge peer answered for '" + pkg + "'") : last;
+        return requestRouted(pkg, "", op, args, timeoutMs).result;
     }
 
     public List<String> connectedKeys() {

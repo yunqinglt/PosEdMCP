@@ -1,6 +1,35 @@
 # PosEdMCP 开发记忆
 
-更新：2026-12-30。用户长期使用反馈，后续开发需延续。
+更新：2026-12-31。用户长期使用反馈，后续开发需延续。
+
+## 2026-12-31：lua_exec / lua_clean_exec 指定目标进程
+
+- 手机端模型在最新 RikkaHub 导出
+  `/sdcard/Download/rikkahub-chat-export-20261231-013549-delta.zip` 中报告：
+  `lua_exec` 需要微信主进程，却反复落到 `:appbrand0`，只能用 `hook_lua` 绕开。
+  源码核实 `Capabilities.appCall` → `BridgeServer.requestAnyProcess` 遍历
+  `ConcurrentHashMap` 的 live peers，既未指定进程，也没在结果里说明落点；多个
+  进程时落点不可控。这不是微信独有，所有多进程作用域应用均受影响。
+- `lua_exec` / `lua_clean_exec` 新增可选 `process`（兼容别名 `peer`）：可填
+  `module_status.bridgePeers` 的精确 `app:<package>:<pid>`（或 `"system"`），
+  也可填纯数字 PID 字符串，服务端规范化为本包精确 key。`PeerSelection` 校验归属与
+  在线状态；显式目标缺失/被关闭会报错并列出 live peers，**不尝试兄弟进程**。
+  `BridgeServer.requestRouted` 返回实际 peer；两个工具的成功结果均带
+  `process`，确认提示也会显示选中的 key。未传 `process` 保留旧 any-peer 兼容，
+  但结果同样回报实际执行的 peer。
+- 已安装候选到 Android17 / PLZ110（未重启）：微信同包 5 个 live peers。
+  `lua_exec process=app:com.tencent.mm:27373` 读取 `/proc/self/cmdline` 返回
+  `com.tencent.mm`；numeric `27339` 返回 `com.tencent.mm:push`；
+  `lua_clean_exec 29267` 返回 `com.tencent.mm:appbrand0`、`hooksBypassed=true`；
+  省略 process 此次自动落到 `app:com.tencent.mm:29275` 且结果 `process` 与脚本
+  读到的 `com.tencent.mm:appbrand1` 一致。无效精确 key、跨包 key、非数字后缀均直接
+  返回可读错误，不执行脚本、不弹确认。保存的 RikkaHub 导出脚本未改动。
+- 主机回归 `run-hooks.ps1` 新增 `PeerSelectionRegression` 44 项断言，全部通过；
+  Debug 与 distribution 构建通过，lint `0 errors, 76 warnings`；runtime 276 项、
+  transport 19 项、诊断收集器 5 个测试通过。手机最后安装的是本地
+  `-Pposedmcp.distribution=true` 候选（`versionCode=31 / 1.2.0`、无 Debug 徽标），
+  仅用于验证，不覆盖 `dist/PosEdMCP-1.2.0.apk`；发布资产哈希未变。本次仅本地提交，
+  不推送、不发布、不升版本号。
 
 ## 2026-12-30：v1.2.0 Android 16 发布验证
 
