@@ -131,6 +131,9 @@ public final class SystemHooks {
                 }
                 return new JSONObject().put("guardedUid", FreezeGuard.guardedUid());
             });
+            bridge.registerHandler("hook_sync",
+                    args -> HookLibraryLoader.sync(SavedHook.SYSTEM_PACKAGE, LOADER,
+                            systemContext(), args));
             // The same hook surface an ordinary app gets, on the process that
             // needed it most. HookRegistry, LuaRuntime and MethodInvoker want
             // nothing but a ClassLoader and, for the Lua bindings, a Context that

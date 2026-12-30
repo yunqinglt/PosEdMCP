@@ -1,6 +1,8 @@
 package dev.posedmcp.xposed;
 
 import dev.posedmcp.plugin.HookApi;
+import dev.posedmcp.state.HookMirror;
+import dev.posedmcp.state.SavedHook;
 import java.lang.reflect.*;
 import java.nio.file.*;
 import java.util.*;
@@ -13,8 +15,13 @@ import org.luaj.vm2.lib.jse.JsePlatform;
 public final class HooksRegression {
     static void check(boolean ok, String message) { if (!ok) throw new AssertionError(message); }
     static final class FakeHooks implements HookApi {
-        final List<Callback> callbacks = new ArrayList<>();
-        public Unhook hookAllMethods(String c, String m, Callback cb) { callbacks.add(cb); return () -> callbacks.remove(cb); }
+        final List<Callback> callbacks = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final Map<String, Callback> byName = new java.util.concurrent.ConcurrentHashMap<>();
+        public Unhook hookAllMethods(String c, String m, Callback cb) {
+            callbacks.add(cb);
+            byName.put(c + "#" + m, cb);
+            return () -> { callbacks.remove(cb); byName.remove(c + "#" + m, cb); };
+        }
         public Unhook hookMethod(String c, String m, Class<?>[] p, Callback cb) { return hookAllMethods(c,m,cb); }
         public Unhook hookAllConstructors(String c, Callback cb) { throw new UnsupportedOperationException(); }
         public Unhook hook(Member m, Callback cb) { throw new UnsupportedOperationException(); }
@@ -141,8 +148,127 @@ public final class HooksRegression {
         HookRegistry.clear("test.Bypass");
         System.out.println("PASS lua_clean_exec bypass");
     }
+    static JSONObject rule(String id, String method, String result) throws Exception {
+        JSONObject spec = new JSONObject().put("class", "test.Sync").put("method", method)
+                .put("return_value", result);
+        return new JSONObject().put("id", id).put("body", "rule")
+                .put("className", "test.Sync").put("methodName", method).put("params", "")
+                .put("spec", spec.toString());
+    }
+    static void library() throws Throwable {
+        FakeHooks hooks = new FakeHooks();
+        Framework.adoptLibXposed(loader -> hooks, "regression");
+        HookRegistry.installCustom("test.AdHoc", "ping", "", 20, (p, after, target) -> {},
+                "ad hoc", HooksRegression.class.getClassLoader(), "");
+        HookRegistry.LibraryInstaller installer = hook -> {
+            JSONObject spec = new JSONObject(hook.getString("spec"));
+            HookRegistry.install(spec.getString("class"), spec.getString("method"), "",
+                    spec.optInt("max_records", 200), spec, HooksRegression.class.getClassLoader());
+        };
+
+        JSONObject first = HookRegistry.applyLibrary(100L,
+                new JSONArray().put(rule("persisted", "value", "one")), installer);
+        check(first.getInt("appliedRevision") == 100 && hooks.byName.containsKey("test.Sync#value"),
+                "revisioned library install");
+        Param managed = new Param(null);
+        hooks.byName.get("test.Sync#value").before(managed);
+        check("one".equals(managed.value), "managed rule is active");
+
+        JSONObject equal = HookRegistry.applyLibrary(100L,
+                new JSONArray().put(rule("persisted", "value", "two")), installer);
+        check(equal.optBoolean("upToDate") && hooks.callbacks.size() == 2,
+                "same revision must not reinstall or churn hooks");
+        Param unchanged = new Param(null);
+        hooks.byName.get("test.Sync#value").before(unchanged);
+        check("one".equals(unchanged.value), "same revision must not replace the rule");
+        JSONObject stale = HookRegistry.applyLibrary(99L,
+                new JSONArray().put(rule("persisted", "value", "old")), installer);
+        check(stale.optBoolean("stale")
+                        && HookRegistry.snapshot().get("test.Sync#value").contains("one"),
+                "older snapshot must not resurrect an older rule");
+
+        HookRegistry.applyLibrary(101L, new JSONArray(), installer);
+        check(hooks.callbacks.size() == 1 && HookRegistry.snapshot().size() == 1,
+                "newer empty library removes only managed hooks");
+        hooks.byName.get("test.AdHoc#ping").before(new Param(null));
+        check(hooks.byName.containsKey("test.AdHoc#ping"), "ad-hoc hook survives library reconcile");
+
+        JSONObject failed = HookRegistry.applyLibrary(102L,
+                new JSONArray().put(rule("good", "good", "yes")).put(rule("bad", "bad", "no")),
+                hook -> {
+                    if ("bad".equals(hook.getString("id"))) throw new IllegalStateException("engine refused");
+                    installer.install(hook);
+                });
+        check(failed.getJSONArray("failures").length() == 1
+                        && failed.getLong("appliedRevision") == 101L
+                        && !hooks.byName.containsKey("test.Sync#good")
+                        && hooks.byName.containsKey("test.AdHoc#ping"),
+                "failed snapshot rolls back managed prefix and stays retryable");
+        JSONObject retry = HookRegistry.applyLibrary(102L,
+                new JSONArray().put(rule("good", "good", "yes")), installer);
+        check(retry.getLong("appliedRevision") == 102L && hooks.byName.containsKey("test.Sync#good"),
+                "same revision retries after a failed transaction");
+
+        HookApi.Callback removed = hooks.byName.get("test.Sync#good");
+        HookRegistry.clear("test.Sync");
+        Param inFlight = new Param(null);
+        removed.before(inFlight);
+        check(inFlight.value == null && !hooks.byName.containsKey("test.Sync#good"),
+                "cleared callback cannot rewrite an in-flight call");
+        JSONObject repaired = HookRegistry.applyLibrary(102L,
+                new JSONArray().put(rule("good", "good", "yes")), installer);
+        check(!repaired.optBoolean("upToDate") && hooks.byName.containsKey("test.Sync#good"),
+                "equal revision repairs a managed hook lost to an ad-hoc clear");
+        HookRegistry.clear("test.Sync");
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
+        for (int t = 0; t < 4; t++) {
+            final int worker = t;
+            futures.add(pool.submit(() -> {
+                for (int i = 0; i < 150; i++) {
+                    try {
+                        if ((i + worker) % 3 == 0) HookRegistry.clear("test.Race");
+                        else HookRegistry.installCustom("test.Race", "run", "", 20,
+                                (p, after, target) -> {}, null, HooksRegression.class.getClassLoader(), "");
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+                return null;
+            }));
+        }
+        for (java.util.concurrent.Future<?> future : futures) future.get();
+        pool.shutdown();
+        HookRegistry.clear("test.Race");
+        HookRegistry.clear("test.AdHoc");
+        check(hooks.callbacks.isEmpty() && HookRegistry.snapshot().isEmpty(),
+                "concurrent install/clear must not leave orphan callbacks or registry entries");
+        System.out.println("PASS revisioned library reconcile, rollback, active fencing and concurrent install/clear");
+    }
+    static void mirror() throws Exception {
+        SavedHook enabled = new SavedHook();
+        enabled.id = "enabled"; enabled.packageName = "example.app"; enabled.className = "A";
+        enabled.methodName = "m"; enabled.enabled = true;
+        SavedHook disabled = new SavedHook();
+        disabled.id = "disabled"; disabled.packageName = "example.app"; disabled.className = "B";
+        disabled.methodName = "m"; disabled.enabled = false;
+        SavedHook system = new SavedHook();
+        system.id = "system"; system.packageName = SavedHook.SYSTEM_PACKAGE; system.className = "S";
+        system.methodName = "m"; system.enabled = true;
+        String blob = HookMirror.encode(List.of(enabled, disabled, system), 4242L).toString();
+        check(HookMirror.revision(blob) == 4242L, "bootstrap blob carries its revision");
+        check(HookMirror.forPackage(blob, "example.app").size() == 1
+                        && "enabled".equals(HookMirror.forPackage(blob, "example.app").get(0)
+                        .getString("id")),
+                "bootstrap snapshot excludes disabled and system hooks");
+        check(HookMirror.revision("[{\"id\":\"old\"}]") == 0L, "legacy list has no revision");
+        System.out.println("PASS revisioned bootstrap snapshot filtering");
+    }
     public static void main(String[] args) throws Throwable {
         registry();
+        library();
+        mirror();
         bypass();
         lua(Path.of("app/src/main/assets/special/deploy-athena.lua"),false,"dev.deploy");
         lua(Path.of("app/src/main/assets/special/deploy-powerkeeper.lua"),true,"dev.deploy");

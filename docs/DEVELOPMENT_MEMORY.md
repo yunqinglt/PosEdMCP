@@ -1,6 +1,75 @@
 # PosEdMCP 开发记忆
 
-更新：2026-12-15。用户长期使用反馈，后续开发需延续。
+更新：2026-12-30。用户长期使用反馈，后续开发需延续。
+
+## 2026-12-30：v1.2.0 Android 16 发布验证
+
+- 发布版本升级为 `1.2.0 / versionCode 31`，普通版；Rootless 独立分支本次未改。
+  `tools/release.sh` 以 distribution 模式构建，产物 `dist/PosEdMCP-1.2.0.apk`
+  （SHA-256 `C7BA638203C61B38DD36A15D989C9C1FEBD36B87A7A18A1857C1B6F078D6AFE3`）
+  与 `dist/posedmcp-guard-1.0.zip`（模块版本仍 1.0）。
+- Android 16 / SDK36 / PLR110 / LSPosed 1.10.2 classic / arm64-v8a：
+  安装修复候选后，微信主进程、`:push`、`:appbrand0`、`:appbrand1` 均存活；
+  `scope_status` 显示 Java 内置 25 个 0 失败、包视图 88 个（2 个 ROM 缺方法警告）、
+  `arm64-v8a/api36` 原生文件钩子 `active=1 installed=10 failed=0`，WeChat 有四个 bridge peer。
+- 最终 1.2.0 包 `adb install -r` 后 `moduleVersion=1.2.0`、classic 25 个 0 失败，
+  微信四进程正常存活，无新的 Fatal；最终包签名仍为原 Android Debug 证书。因为未重启，
+  classic LSPosed 给新进程的 `startupParam.modulePath` 仍是安装前的旧 APK 路径，
+  NativeRuntime 在最终包上会先报旧路径 dlopen 不存在；同一份源码在路径刷新后的 Android16
+  候选中已验证原生 10 个钩子正常安装。此路径缓存只能靠重启刷新，本轮不重启。
+- 主机最终回归：Debug/lint 0 errors、hooks 套件通过、runtime 276 断言、transport 19、
+  诊断收集器 5。测试后恢复 Android16 无障碍服务绑定与原策略值；本轮代码合并为 1.2.0
+  本地提交，原未跟踪设计文档不纳入提交。
+
+## 2026-12-30：Android 17 / PLZ110 微信作用域崩溃修复
+
+- 设备端报告 `Download/PosEdMCP_微信崩溃分析报告.md` 定位到作用域启动阶段
+  `ScopeConcealment` / `LibXposedHookApi` 的栈溢出。对照源码与真机复现后确认：
+  libxposed API 102 在安装任意 hook 时调用 `Method.getModifiers()`；一旦
+  `ScopeConcealment` 安装了 `Method.getModifiers` 钩子，后续 `framework.hook()`
+  又进入同一拦截分发链，512 帧后栈溢出。仅给回调做 bypass 不够，因为递归发生在
+  安装器调用目标方法时。libxposed 后端不再安装该反射位隐藏钩子（经典 Xposed 保留）。
+- 结构性防护：`HookReentry` 以线程深度包住两种后端的回调体；回调内调用任何被钩方法
+  直接 `proceed`，不再次进入回调（原始方法执行期间仍允许其他钩子正常观察）。
+  该类在首次安装 hook 前预热，避免自己的类初始化反过来经过已安装的钩子。
+  `ScopeConcealment` 的 BYPASS 改为可嵌套计数，`filterTrace` 读取原始类名时也进入内部视图；
+  `HookVisibility.note` 查询修改符时走内部视图；并补上系统 `StackTraceElement` 的
+  `getClassName` 不再把隐藏帧改写成 Handler 后导致过滤失效。
+- 去掉该钩子后又复现了第二个独立崩溃：原偏好里 `concealment_native_files=true`，
+  Android 17 上 `File.isDirectory → libc → libposednative.so` 触发 SIGILL。
+  `NativeHookProfiles` 按设备主 ABI + Android API 级别选择已验证配置，目前仅
+  `arm64-v8a/api36` 允许实验钩子；`arm64-v8a/api37`、x86_64、32 位或其他未验证
+  API 均 fail-closed。`scope_status` 会报 profile 与具体原因；设置页按当前设备配置
+  关闭并灰掉不支持的实验开关，旧偏好里的 `true` 不会再加载原生 trampoline。
+  以后适配新系统只需在真机验证后把该 ABI/API 组合加入配置表。
+- 真机 Debug 验证（PLZ110，Android 17，LSPosed 2.2.2 / libxposed API102）：
+  1.1.14 debug APK 保留原签名 `adb install -r`；原策略先备份再恢复，最终应用重写
+  XML 换行后策略字段值仍与原文件逐项一致。关闭隐藏（concealment=false）时主进程与
+  `:push` 存活 15 秒且无 Fatal；恢复原策略并启用 Java 隐藏后连续 3 次冷启动均存活，
+  MCP `module_status` 同时看到两个 WeChat peer，`scope_status` 报 builtins 24 hooks
+  0 failed、package 88 注册/2 个设备未提供方法的预期警告、native files requested=true
+  enabled=false。未重启手机；system_server 仍是安装前已加载的旧模块实例。
+
+## 2026-12-30：钩子库跨进程协调与明暗主题扩散
+
+- 钩子保存库仍是主进程唯一权威，但每次定义修改都推进持久化 revision。
+  `:bootstrap` 快照和桥接 `hook_sync` 都携带完整已启用列表与 revision；
+  子进程 `HookRegistry.applyLibrary` 忽略旧 revision，新 revision 作为一组替换受管钩子，
+  缺失的受管钩子（例如被本进程临时 clear）会在同 revision 重连时修复。
+  `persist=false` 的临时钩子无 owner，不被库同步清掉。
+- `HookStore` 改为进程内单例锁；安装状态按 peer 记录失败，不再让其他进程的成功覆盖。
+  保存定义后的 bootstrap 发布改走单线程队列，避免 store → bootstrap 与
+  bootstrap → store 的锁顺序反转。主进程 peer-ready、UI 开关与 MCP 钩子工具共用
+  `HookDeploy.MUTATION_LOCK`，防止连接插进“已下发/已保存/已删除”之间。
+- 本地 `HookRegistry` 用一把锁串行 install/clear 和卸载旧回调；回调持有 active 标记，
+  clear 后已在栈上的旧回调不能继续改写参数/结果。对旧模块进程保留原逐条下发兼容路径。
+- 主题切换不再放全屏实色遮罩。PixelCopy 先截当前窗口，AppCompat 重建后再覆盖旧画面，
+  用 `Canvas.clipOutPath` 在旧截图上从主题按钮开出圆孔，让新主题内容向外扩散；
+  使用 M3 emphasized-decelerate 曲线，时长 560 ms。动画结束后直接是最终界面，不闪回。
+  无动画时直接切换；快照超过 3 秒或应用不再活跃时回收而不播。
+- 验证：主机 `run-hooks.ps1` 新增并发/版本/HookStore 回归与 5 项几何断言；
+  Android 36 x86_64 模拟器慢放检查了深色→浅色中间帧（旧截图在圆外、真实新主题在圆内）。
+  未验证真机 LSPosed 多进程场景；hook_sync 经主机策略回归与编译检查。
 
 ## 2026-12-15：1.1.14（versionCode 30）——分享导入导出、更新检查与 Lua 桥接
 

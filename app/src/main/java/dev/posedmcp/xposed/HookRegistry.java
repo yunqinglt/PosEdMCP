@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import dev.posedmcp.plugin.HookApi;
 
@@ -41,6 +42,20 @@ public final class HookRegistry {
     private static final int VALUE_LIMIT = 120;
 
     private static final Map<String, Entry> HOOKS = new ConcurrentHashMap<>();
+    /**
+     * Serialises the framework-install and map-swap pair. The bridge dispatches
+     * operations on one thread, but the early bootstrap path, a Lua script
+     * re-entering app.hook and a reconnect can all arrive on different threads.
+     * Without this lock a clear can walk past a half-installed entry and leave a
+     * callback active after reporting that nothing is hooked.
+     */
+    private static final Object HOOKS_LOCK = new Object();
+    /** The saved-hook id currently being installed; null for ad-hoc hooks. */
+    private static final ThreadLocal<String> LIBRARY_OWNER = new ThreadLocal<>();
+    /** Highest complete library snapshot applied in this process. */
+    private static long libraryRevision;
+    /** Entry count per owner id in the last complete snapshot (specials may own several methods). */
+    private static java.util.Map<String, Integer> libraryAppliedCounts = new java.util.HashMap<>();
 
     /** Correlates the two halves of one call, per thread. */
     private static final ThreadLocal<Record> IN_FLIGHT = new ThreadLocal<>();
@@ -197,6 +212,14 @@ public final class HookRegistry {
         final Executable target;
         final Deque<Record> records = new ArrayDeque<>();
         final ThreadLocal<Deque<Record>> inFlight = ThreadLocal.withInitial(ArrayDeque::new);
+        /** Non-null for hooks owned by the saved library, null for ad-hoc hooks. */
+        final String libraryId;
+        /**
+         * Cleared before an unhook is requested. A callback can already be on
+         * the stack while another thread clears/replaces its hook; it must not
+         * apply a rewrite after it has been removed.
+         */
+        final AtomicBoolean active = new AtomicBoolean(false);
         String special = "";
         /** Why the caller-supplied body last failed, or null while it is healthy. */
         volatile String bodyError;
@@ -211,6 +234,7 @@ public final class HookRegistry {
             this.body = body;
             this.label = label;
             this.target = target;
+            this.libraryId = LIBRARY_OWNER.get();
         }
 
         String effect() {
@@ -270,86 +294,209 @@ public final class HookRegistry {
             throws Exception {
         String className = entry.className;
         String methodName = entry.methodName;
-
-        HookApi api = Framework.hookApi(appClassLoader);
-        HookApi.Callback callback = new HookApi.Callback() {
-            @Override
-            public void before(HookApi.HookParam param) {
-                if (bypassed()) return;
-                try {
-                    // Opened before anything runs, and this order is the whole
-                    // point of where it sits. A body decides per call whether it
-                    // changes anything and says so through markAltered(), which
-                    // marks the record in flight - a body that ran before the
-                    // record existed could only ever fail to find one, so every
-                    // Lua hook that rewrote an argument was reported as an
-                    // untouched observation. It also fixes what the arguments
-                    // are: sampled here they are the ones the application
-                    // actually passed, not the ones the hook turned them into.
-                    if (entry.rule.observe) {
-                        openRecordQuietly(entry, param);
+        synchronized (HOOKS_LOCK) {
+            HookApi api = Framework.hookApi(appClassLoader);
+            HookApi.Callback callback = new HookApi.Callback() {
+                @Override
+                public void before(HookApi.HookParam param) {
+                    if (bypassed() || !entry.active.get()) return;
+                    try {
+                        // Opened before anything runs, and this order is the whole
+                        // point of where it sits. A body decides per call whether it
+                        // changes anything and says so through markAltered(), which
+                        // marks the record in flight - a body that ran before the
+                        // record existed could only ever fail to find one, so every
+                        // Lua hook that rewrote an argument was reported as an
+                        // untouched observation. It also fixes what the arguments
+                        // are: sampled here they are the ones the application
+                        // actually passed, not the ones the hook turned them into.
+                        if (entry.rule.observe) {
+                            openRecordQuietly(entry, param);
+                        }
+                        if (entry.body != null) {
+                            runBody(entry, param, false);
+                        } else {
+                            rewriteBefore(entry, param);
+                        }
+                    } catch (Throwable ignored) {
                     }
-                    if (entry.body != null) {
-                        runBody(entry, param, false);
-                    } else {
-                        rewriteBefore(entry, param);
-                    }
-                } catch (Throwable ignored) {
                 }
-            }
 
-            @Override
-            public void after(HookApi.HookParam param) {
-                if (bypassed()) return;
-                try {
-                    if (entry.body != null) {
-                        runBody(entry, param, true);
-                    } else {
-                        rewriteAfter(entry, param);
+                @Override
+                public void after(HookApi.HookParam param) {
+                    if (bypassed() || !entry.active.get()) return;
+                    try {
+                        if (entry.body != null) {
+                            runBody(entry, param, true);
+                        } else {
+                            rewriteAfter(entry, param);
+                        }
+                        if (entry.rule.observe) {
+                            closeRecord(entry, param);
+                        }
+                    } catch (Throwable ignored) {
                     }
-                    if (entry.rule.observe) {
-                        closeRecord(entry, param);
-                    }
-                } catch (Throwable ignored) {
                 }
-            }
-        };
+            };
 
-        HookApi.Unhook unhook;
-        if (paramTypes == null || paramTypes.trim().isEmpty()) {
-            unhook = api.hookAllMethods(className, methodName, callback);
-        } else {
-            List<Class<?>> resolved = new ArrayList<>();
-            for (String token : paramTypes.split(",")) {
-                resolved.add(resolveType(appClassLoader, token.trim()));
+            HookApi.Unhook unhook;
+            if (paramTypes == null || paramTypes.trim().isEmpty()) {
+                unhook = api.hookAllMethods(className, methodName, callback);
+            } else {
+                List<Class<?>> resolved = new ArrayList<>();
+                for (String token : paramTypes.split(",")) {
+                    resolved.add(resolveType(appClassLoader, token.trim()));
+                }
+                unhook = api.hookMethod(className, methodName,
+                        resolved.toArray(new Class<?>[0]), callback);
             }
-            unhook = api.hookMethod(className, methodName, resolved.toArray(new Class<?>[0]),
-                    callback);
-        }
-        if (unhook == null) {
-            throw new IllegalStateException("could not resolve " + className + "." + methodName
-                    + " in this process");
-        }
-        entry.unhook = unhook;
+            if (unhook == null) {
+                throw new IllegalStateException("could not resolve " + className + "." + methodName
+                        + " in this process");
+            }
+            entry.unhook = unhook;
 
-        Entry previous = HOOKS.put(entry.key(), entry);
-        if (previous != null && previous.unhook != null) {
+            Entry previous = HOOKS.put(entry.key(), entry);
+            entry.active.set(true);
+            if (previous != null) deactivateLocked(previous);
+
+            JSONObject out = new JSONObject();
+            out.put("hooked", true);
+            out.put("class", className);
+            out.put("method", methodName);
+            out.put("effect", entry.effect());
+            if (entry.body == null && entry.rule.changesAnything()) {
+                out.put("note", "This hook changes behaviour, not just records it.");
+            }
+            out.put("maxRecords", entry.maxRecords);
+            return out;
+        }
+    }
+
+    private static void deactivateLocked(Entry entry) {
+        entry.active.set(false);
+        if (entry.unhook != null) {
             try {
-                previous.unhook.unhook();
+                entry.unhook.unhook();
             } catch (Throwable ignored) {
             }
         }
+    }
 
-        JSONObject out = new JSONObject();
-        out.put("hooked", true);
-        out.put("class", className);
-        out.put("method", methodName);
-        out.put("effect", entry.effect());
-        if (entry.body == null && entry.rule.changesAnything()) {
-            out.put("note", "This hook changes behaviour, not just records it.");
+    /**
+     * Applies one complete, revisioned view of the saved-hook library.
+     *
+     * <p>The app process is the only authority on which saved hooks should
+     * exist. A process can receive an old bootstrap blob and then a newer push
+     * (or two pushes out of order), so a per-hook patch is not enough: an
+     * equal-or-older revision is ignored, and a newer revision replaces all
+     * library-owned hooks as one unit. Ad-hoc hooks (persist=false) have no
+     * owner and stay untouched.
+     *
+     * <p>Installer failures roll the whole managed set back to empty and keep
+     * the previous revision, so the next connection retries rather than
+     * presenting a half-applied library as current. Re-running installers is
+     * safe because this snapshot, not an incremental side effect, is the input.
+     */
+    public interface LibraryInstaller {
+        void install(JSONObject hook) throws Exception;
+    }
+
+    public static JSONObject applyLibrary(long revision, JSONArray hooks,
+            LibraryInstaller installer) throws Exception {
+        if (revision <= 0L) throw new IllegalArgumentException("revision must be positive");
+        if (installer == null) throw new IllegalArgumentException("installer is required");
+        synchronized (HOOKS_LOCK) {
+            JSONObject out = new JSONObject();
+            out.put("revision", revision);
+            if (revision < libraryRevision
+                    || (revision == libraryRevision && libraryMatches(hooks))) {
+                out.put("upToDate", true);
+                out.put("stale", revision < libraryRevision);
+                out.put("appliedRevision", libraryRevision);
+                return out;
+            }
+
+            clearLibraryLocked();
+            JSONArray installed = new JSONArray();
+            JSONArray failures = new JSONArray();
+            for (int i = 0; i < hooks.length(); i++) {
+                JSONObject hook = hooks.optJSONObject(i);
+                String id = hook == null ? "" : hook.optString("id", "");
+                if (hook == null || id.isEmpty()) {
+                    failures.put(new JSONObject().put("id", id)
+                            .put("error", "saved hook has no id"));
+                    continue;
+                }
+                String previous = LIBRARY_OWNER.get();
+                LIBRARY_OWNER.set(id);
+                try {
+                    installer.install(hook);
+                    installed.put(id);
+                } catch (Throwable t) {
+                    failures.put(new JSONObject().put("id", id).put("error",
+                            t.getMessage() == null ? String.valueOf(t) : t.getMessage()));
+                } finally {
+                    if (previous == null) LIBRARY_OWNER.remove();
+                    else LIBRARY_OWNER.set(previous);
+                }
+            }
+            out.put("upToDate", false);
+            out.put("appliedRevision", libraryRevision);
+            if (failures.length() > 0) {
+                // Do not leave the successful prefix active as if it were the
+                // requested library. A later sync with the same revision retries.
+                clearLibraryLocked();
+                out.put("installed", new JSONArray());
+                out.put("failures", failures);
+                return out;
+            }
+            libraryRevision = revision;
+            libraryAppliedCounts = libraryCounts();
+            out.put("appliedRevision", libraryRevision);
+            out.put("installed", installed);
+            out.put("failures", failures);
+            return out;
         }
-        out.put("maxRecords", entry.maxRecords);
-        return out;
+    }
+
+    /**
+     * Whether the live managed set still matches the revision the main process
+     * believes was applied. Direct hook_clear and an ad-hoc replacement can
+     * remove a library-owned entry without advancing the library revision; an
+     * equal-revision reconnect then repairs it instead of trusting the number.
+     */
+    private static boolean libraryMatches(JSONArray hooks) {
+        java.util.Set<String> expected = new java.util.HashSet<>();
+        for (int i = 0; i < hooks.length(); i++) {
+            JSONObject hook = hooks.optJSONObject(i);
+            if (hook != null && !hook.optString("id", "").isEmpty()) {
+                expected.add(hook.optString("id"));
+            }
+        }
+        return libraryCounts().equals(libraryAppliedCounts)
+                && libraryAppliedCounts.keySet().equals(expected);
+    }
+
+    /** Drops only saved-library hooks; caller must hold {@link #HOOKS_LOCK}. */
+    private static void clearLibraryLocked() {
+        libraryAppliedCounts = new java.util.HashMap<>();
+        for (Iterator<Map.Entry<String, Entry>> it = HOOKS.entrySet().iterator(); it.hasNext(); ) {
+            Entry entry = it.next().getValue();
+            if (entry.libraryId == null) continue;
+            deactivateLocked(entry);
+            it.remove();
+        }
+    }
+
+    private static java.util.Map<String, Integer> libraryCounts() {
+        java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+        for (Entry entry : HOOKS.values()) {
+            if (entry.libraryId != null && entry.active.get()) {
+                counts.merge(entry.libraryId, 1, Integer::sum);
+            }
+        }
+        return counts;
     }
 
     /**
@@ -574,27 +721,25 @@ public final class HookRegistry {
 
     public static JSONObject clear(String subject, String special) throws Exception {
         String filter = subject == null ? "" : subject.toLowerCase(Locale.ROOT);
-        JSONArray removed = new JSONArray();
-        for (Iterator<Map.Entry<String, Entry>> it = HOOKS.entrySet().iterator(); it.hasNext(); ) {
-            Map.Entry<String, Entry> mapEntry = it.next();
-            if (!filter.isEmpty() && !mapEntry.getKey().toLowerCase(Locale.ROOT).contains(filter)) {
-                continue;
-            }
-            Entry entry = mapEntry.getValue();
-            if (!entry.special.equals(special)) continue;
-            if (entry.unhook != null) {
-                try {
-                    entry.unhook.unhook();
-                } catch (Throwable ignored) {
+        synchronized (HOOKS_LOCK) {
+            JSONArray removed = new JSONArray();
+            for (Iterator<Map.Entry<String, Entry>> it = HOOKS.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Entry> mapEntry = it.next();
+                if (!filter.isEmpty()
+                        && !mapEntry.getKey().toLowerCase(Locale.ROOT).contains(filter)) {
+                    continue;
                 }
+                Entry entry = mapEntry.getValue();
+                if (!entry.special.equals(special)) continue;
+                deactivateLocked(entry);
+                it.remove();
+                removed.put(mapEntry.getKey());
             }
-            it.remove();
-            removed.put(mapEntry.getKey());
+            JSONObject out = new JSONObject();
+            out.put("removed", removed);
+            out.put("remainingHooks", HOOKS.size());
+            return out;
         }
-        JSONObject out = new JSONObject();
-        out.put("removed", removed);
-        out.put("remainingHooks", HOOKS.size());
-        return out;
     }
 
     // ---- rule parsing -----------------------------------------------------

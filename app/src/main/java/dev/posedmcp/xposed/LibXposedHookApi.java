@@ -45,6 +45,7 @@ public final class LibXposedHookApi implements HookApi {
     private static final Params PARAM_ADAPTER_WARMUP = new Params(null);
 
     static {
+        HookReentry.warmup();
         // Force the adapter's methods through verification while no hook is
         // active. ScopeConcealment hides dev.posedmcp.* from ClassLoader lookups;
         // if ART verified this class lazily on the first hooked call, that
@@ -192,8 +193,18 @@ public final class LibXposedHookApi implements HookApi {
     }
 
     private Object intercept(Chain chain, Callback callback) throws Throwable {
+        // A callback reading Method/ClassLoader/stack state may itself call a
+        // method this module hooks. Run that nested call straight through the
+        // original chain instead of entering our callback again. This is the
+        // structural cycle breaker: per-subsystem Boolean flags are not enough
+        // once two different callbacks can re-enter each other.
+        if (HookReentry.inCallback()) {
+            java.util.List<Object> args = chain.getArgs();
+            return chain.proceed(args == null ? new Object[0] : args.toArray());
+        }
         Params params = new Params(chain);
 
+        int previous = HookReentry.enter();
         try {
             callback.before(params);
         } catch (Throwable bug) {
@@ -201,6 +212,8 @@ public final class LibXposedHookApi implements HookApi {
             params.result = null;
             params.thrown = null;
             params.answered = false;
+        } finally {
+            HookReentry.leave(previous);
         }
         if (!params.answered) {
             try { params.result = chain.proceed(params.args); }
@@ -209,12 +222,15 @@ public final class LibXposedHookApi implements HookApi {
         // Close after even when before skipped the original.
         Object result = params.result;
         Throwable thrown = params.thrown;
+        previous = HookReentry.enter();
         try {
             callback.after(params);
         } catch (Throwable bug) {
             Logx.w("hook after callback failed: " + bug);
             params.result = result;
             params.thrown = thrown;
+        } finally {
+            HookReentry.leave(previous);
         }
         if (params.thrown != null) throw params.thrown;
         return params.result;

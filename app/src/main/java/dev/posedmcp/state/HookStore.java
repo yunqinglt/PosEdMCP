@@ -7,11 +7,15 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+
+import dev.posedmcp.Logx;
 
 /**
  * The hooks the user has agreed to keep.
@@ -29,6 +33,8 @@ public final class HookStore {
 
     private static final String FILE = "hooks";
     private static final String KEY = "saved";
+    private static final String KEY_REVISION = "revision";
+    private static volatile HookStore instance;
 
     private final SharedPreferences sp;
     /** Only for {@link HookGuard}, which needs somewhere to keep its note. */
@@ -40,11 +46,47 @@ public final class HookStore {
     }
 
     public static HookStore of(Context ctx) {
+        HookStore local = instance;
+        if (local != null) return local;
         Context app = ctx.getApplicationContext();
-        return new HookStore(app == null
-                ? ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-                : app.getSharedPreferences(FILE, Context.MODE_PRIVATE),
-                app == null ? ctx : app);
+        synchronized (HookStore.class) {
+            local = instance;
+            if (local == null) {
+                local = new HookStore(app == null
+                        ? ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                        : app.getSharedPreferences(FILE, Context.MODE_PRIVATE),
+                        app == null ? ctx : app);
+                instance = local;
+            }
+            return local;
+        }
+    }
+
+    /** Immutable view used to publish or reconcile the saved library. */
+    public static final class Snapshot {
+        public final long revision;
+        public final List<SavedHook> hooks;
+
+        Snapshot(long revision, List<SavedHook> hooks) {
+            this.revision = revision;
+            this.hooks = hooks;
+        }
+    }
+
+    /**
+     * Revision and contents read together under the same process-wide lock.
+     * Every definition/toggle/delete advances the revision; status-only writes
+     * from concurrent peer callbacks do not.
+     */
+    public synchronized Snapshot snapshot() {
+        return new Snapshot(revision(), all());
+    }
+
+    public synchronized long revision() {
+        long stored = sp.getLong(KEY_REVISION, 0L);
+        // Upgrade a library written before revisions existed. A positive base
+        // also gives equal-revision snapshots a stable value across readers.
+        return stored > 0L ? stored : 1L;
     }
 
     /** Newest first, which is the order the hook page shows them in. */
@@ -129,10 +171,11 @@ public final class HookStore {
                 if (!changedWhatIsHooked) {
                     incoming.lastAppliedAt = existing.lastAppliedAt;
                     incoming.lastError = existing.lastError;
+                    incoming.processErrors.putAll(existing.processErrors);
                 }
                 int index = hooks.indexOf(existing);
                 hooks.set(index, incoming);
-                write(hooks);
+                write(hooks, true);
                 return incoming;
             }
         }
@@ -140,7 +183,7 @@ public final class HookStore {
         incoming.createdAt = now;
         incoming.updatedAt = now;
         hooks.add(incoming);
-        write(hooks);
+        write(hooks, true);
         return incoming;
     }
 
@@ -150,7 +193,7 @@ public final class HookStore {
             if (hook.id.equals(id)) {
                 hook.enabled = enabled;
                 hook.updatedAt = System.currentTimeMillis();
-                write(hooks);
+                write(hooks, true);
                 return true;
             }
         }
@@ -162,28 +205,71 @@ public final class HookStore {
         for (int i = 0; i < hooks.size(); i++) {
             if (hooks.get(i).id.equals(id)) {
                 hooks.remove(i);
-                write(hooks);
+                write(hooks, true);
                 return true;
             }
         }
         return false;
     }
 
-    /** Records whether a process accepted this hook, for the page to show. */
-    public synchronized void recordApplied(String id, boolean ok, String error) {
+    /**
+     * Records whether a process accepted this hook.
+     *
+     * <p>Peer callbacks and the reconnect handler run concurrently. Keeping a
+     * failure per peer prevents a success from a sibling process from erasing a
+     * failure that is still present in another one.
+     */
+    public synchronized void recordApplied(String id, String peer, boolean ok, String error) {
         List<SavedHook> hooks = read();
         for (SavedHook hook : hooks) {
             if (hook.id.equals(id)) {
+                String source = peer == null || peer.isEmpty() ? "process" : peer;
                 if (ok) {
                     hook.lastAppliedAt = System.currentTimeMillis();
-                    hook.lastError = "";
+                    hook.processErrors.remove(source);
                 } else {
-                    hook.lastError = error == null ? "" : error;
+                    hook.processErrors.put(source, error == null ? "" : error);
                 }
-                write(hooks);
+                StringBuilder summary = new StringBuilder();
+                for (Map.Entry<String, String> failure : hook.processErrors.entrySet()) {
+                    if (summary.length() > 0) summary.append("; ");
+                    summary.append(failure.getKey()).append(": ").append(failure.getValue());
+                }
+                hook.lastError = summary.toString();
+                write(hooks, false);
                 return;
             }
         }
+    }
+
+    /** Compatibility for older callers that do not have a peer key. */
+    public void recordApplied(String id, boolean ok, String error) {
+        recordApplied(id, "", ok, error);
+    }
+
+    /**
+     * Drops failures remembered for processes that are no longer connected.
+     * PIDs are never reused as stable identities across restarts; keeping a
+     * dead peer's error forever would leave the page permanently red after a
+     * later successful arm.
+     */
+    public synchronized void pruneFailures(String pkg, Collection<String> livePeers) {
+        List<SavedHook> hooks = read();
+        boolean changed = false;
+        for (SavedHook hook : hooks) {
+            if (!hook.packageName.equals(pkg) || hook.processErrors.isEmpty()) continue;
+            boolean removed = hook.processErrors.keySet().removeIf(
+                    peer -> !livePeers.contains(peer));
+            if (!removed) continue;
+            StringBuilder summary = new StringBuilder();
+            for (Map.Entry<String, String> failure : hook.processErrors.entrySet()) {
+                if (summary.length() > 0) summary.append("; ");
+                summary.append(failure.getKey()).append(": ").append(failure.getValue());
+            }
+            hook.lastError = summary.toString();
+            changed = true;
+        }
+        if (changed) write(hooks, false);
     }
 
     private List<SavedHook> read() {
@@ -207,7 +293,7 @@ public final class HookStore {
         return hooks;
     }
 
-    private void write(List<SavedHook> hooks) {
+    private void write(List<SavedHook> hooks, boolean definitionChanged) {
         JSONArray array = new JSONArray();
         for (SavedHook hook : hooks) {
             try {
@@ -218,9 +304,20 @@ public final class HookStore {
         // commit(), not apply(): a process that connects right after a toggle
         // reads this back on another thread, and a pending write would show it
         // the old definition.
-        sp.edit().putString(KEY, array.toString()).commit();
-        dev.posedmcp.ipc.BridgeBootstrap.publish(app);
-        noteGuard(hooks);
+        long next = revision();
+        if (definitionChanged) next = Math.max(next + 1L, System.currentTimeMillis());
+        boolean committed = sp.edit().putString(KEY, array.toString())
+                .putLong(KEY_REVISION, next).commit();
+        if (!committed) {
+            Logx.w("could not commit hook library revision " + next);
+            return;
+        }
+        if (definitionChanged) {
+            // Never wait for the bootstrap publisher while holding this monitor:
+            // its public publish method reads this store while holding its own.
+            dev.posedmcp.ipc.BridgeBootstrap.requestPublish(app);
+            noteGuard(hooks);
+        }
     }
 
     /**

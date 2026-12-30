@@ -80,7 +80,9 @@ public final class RuntimePoliciesRegression {
         Framework.adoptLibXposed(loader -> hooks, "fixture");
         callStatic("dev.posedmcp.xposed.ScopeConcealment", "configure",
                 new Class<?>[]{ClassLoader.class, boolean.class}, RuntimePoliciesRegression.class.getClassLoader(), true);
-        check(hooks.callbacks.size() == 22, "register internal hook families");
+        check(hooks.callbacks.size() == 21, "register internal hook families");
+        check(!hooks.callbacks.containsKey("java.lang.reflect.Method#getModifiers"),
+                "libxposed must not hook the modifiers query its installer uses");
         check(Class.forName("dev.posedmcp.xposed.HookRegistry") != null, "no registry dependency on policy calls");
         HookApi.Callback lookup = hooks.callbacks.get("java.lang.ClassLoader#loadClass");
         Param p = new Param(new ClassLoader(null){}, null, "dev.posedmcp.HiddenApi");
@@ -161,13 +163,10 @@ public final class RuntimePoliciesRegression {
         Method jni = Object.class.getDeclaredMethod("hashCode");
         callStatic("dev.posedmcp.xposed.HookVisibility", "note", new Class<?>[]{Method.class}, javaMethod);
         callStatic("dev.posedmcp.xposed.HookVisibility", "note", new Class<?>[]{Method.class}, jni);
-        Param javaModifiers = new Param(javaMethod, Modifier.PUBLIC | Modifier.NATIVE);
-        HookApi.Callback modifiers = hooks.callbacks.get("java.lang.reflect.Method#getModifiers");
-        modifiers.after(javaModifiers);
-        check(javaModifiers.result.equals(Modifier.PUBLIC), "mask synthetic native only");
-        Param nativeModifiers = new Param(jni, Modifier.PUBLIC | Modifier.NATIVE);
-        modifiers.after(nativeModifiers);
-        check(nativeModifiers.result.equals(Modifier.PUBLIC | Modifier.NATIVE), "preserve genuine JNI native bit");
+        check((Boolean) callStatic("dev.posedmcp.xposed.HookVisibility", "maskNative",
+                new Class<?>[]{Method.class}, javaMethod), "remember hooked Java method");
+        check(!(Boolean) callStatic("dev.posedmcp.xposed.HookVisibility", "maskNative",
+                new Class<?>[]{Method.class}, jni), "never remember genuine JNI method");
         Object stream = new Object(), decoder = new Object();
         hooks.callbacks.get("java.io.FileInputStream#<init>").after(new Param(stream, null, "/proc/self/maps"));
         hooks.callbacks.get("java.io.InputStreamReader#<init>").after(new Param(decoder, null, stream));
@@ -195,6 +194,19 @@ public final class RuntimePoliciesRegression {
         Param offStack = new Param(new StackTraceElement("com.android.internal.os.ZygoteInit", "main", "ZygoteInit.java", 1), "main");
         hooks.callbacks.get("java.lang.StackTraceElement#getMethodName").after(offStack);
         check(offStack.result.equals("main"), "disabled stack method unchanged");
+        Method enter = Class.forName("dev.posedmcp.xposed.ScopeConcealment")
+                .getDeclaredMethod("enterBypass");
+        Method leave = Class.forName("dev.posedmcp.xposed.ScopeConcealment")
+                .getDeclaredMethod("leaveBypass", int.class);
+        Method bypassed = Class.forName("dev.posedmcp.xposed.ScopeConcealment")
+                .getDeclaredMethod("bypassed");
+        enter.setAccessible(true); leave.setAccessible(true); bypassed.setAccessible(true);
+        int outer = (Integer) enter.invoke(null);
+        int inner = (Integer) enter.invoke(null);
+        leave.invoke(null, inner);
+        check((Boolean) bypassed.invoke(null), "nested ScopeConcealment guard survives inner cleanup");
+        leave.invoke(null, outer);
+        check(!(Boolean) bypassed.invoke(null), "ScopeConcealment guard restores outer depth");
     }
     static int proceeds;
     static Object invokeAdapter(HookApi.Callback callback, Object result, Throwable original) throws Throwable {
@@ -236,6 +248,31 @@ public final class RuntimePoliciesRegression {
         check(invokeAdapter(new HookApi.Callback() {
             public void after(HookApi.HookParam p) { p.setResult("bad"); throw new IllegalStateException(); }
         }, "original", null).equals("original"), "after callback bug restores outcome");
+
+        int[] beforeCalls = {0}, afterCalls = {0};
+        int beforeProceeds = proceeds;
+        HookApi.Callback recursive = new HookApi.Callback() {
+            public void before(HookApi.HookParam p) {
+                beforeCalls[0]++;
+                if (beforeCalls[0] > 20) throw new IllegalStateException("recursive callbacks");
+                try { invokeAdapter(this, "nested-before", null); }
+                catch (Throwable t) { throw new RuntimeException(t); }
+            }
+            public void after(HookApi.HookParam p) {
+                afterCalls[0]++;
+                if (afterCalls[0] > 20) throw new IllegalStateException("recursive callbacks");
+                try { invokeAdapter(this, "nested-after", null); }
+                catch (Throwable t) { throw new RuntimeException(t); }
+            }
+        };
+        check("outer".equals(invokeAdapter(recursive, "outer", null)),
+                "re-entrant hooked call returns the original result");
+        check(beforeCalls[0] == 1 && afterCalls[0] == 1,
+                "callbacks do not re-enter themselves from before or after");
+        check(proceeds - beforeProceeds == 3,
+                "nested hooked calls inside a callback still reach their original method");
+        check(!(Boolean) callStatic("dev.posedmcp.xposed.HookReentry", "inCallback",
+                new Class<?>[0]), "re-entry guard is clear after callbacks return");
     }
     public static void main(String[] args) throws Throwable {
         domains(); redaction(); concealment(); adapter();

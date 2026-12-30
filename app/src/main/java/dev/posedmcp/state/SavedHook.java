@@ -3,6 +3,10 @@ package dev.posedmcp.state;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * A hook the user has agreed to keep, so it comes back when the app restarts.
  *
@@ -93,6 +97,12 @@ public final class SavedHook {
     public long lastAppliedAt;
     /** Why the last attempt failed, or empty. */
     public String lastError = "";
+    /**
+     * Failures still outstanding, keyed by bridge peer key. A package commonly
+     * has several live processes and one may accept a hook while another does
+     * not; collapsing that into a single last-writer error hid the failure.
+     */
+    public final Map<String, String> processErrors = new LinkedHashMap<>();
 
     /** The method this hook is attached to, as the tools spell it. */
     public String target() {
@@ -127,6 +137,14 @@ public final class SavedHook {
         h.updatedAt = o.optLong("updatedAt", 0L);
         h.lastAppliedAt = o.optLong("lastAppliedAt", 0L);
         h.lastError = o.optString("lastError", "");
+        JSONObject errors = o.optJSONObject("processErrors");
+        if (errors != null) {
+            Iterator<String> keys = errors.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                h.processErrors.put(key, errors.optString(key, "failed"));
+            }
+        }
         return h;
     }
 
@@ -148,6 +166,11 @@ public final class SavedHook {
         o.put("updatedAt", updatedAt);
         o.put("lastAppliedAt", lastAppliedAt);
         o.put("lastError", lastError);
+        JSONObject errors = new JSONObject();
+        for (Map.Entry<String, String> entry : processErrors.entrySet()) {
+            errors.put(entry.getKey(), entry.getValue());
+        }
+        o.put("processErrors", errors);
         return o;
     }
 

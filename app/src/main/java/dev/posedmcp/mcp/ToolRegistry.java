@@ -49,6 +49,7 @@ import dev.posedmcp.state.SavedHook;
 import dev.posedmcp.state.SavedScript;
 import dev.posedmcp.state.ScriptStore;
 import dev.posedmcp.tools.Capabilities;
+import dev.posedmcp.tools.HookDeploy;
 import dev.posedmcp.xposed.LuaRuntime;
 
 /**
@@ -1211,31 +1212,40 @@ public final class ToolRegistry {
                             call.put(key, args.get(key));
                         }
                     }
-                    JSONObject out = summarizeAcrossProcesses(
-                            capabilities.appCallAll(pkg, "hook_method", call, 30_000L),
-                            "hookedIn", "The hook is installed wherever the method runs.");
+                    synchronized (HookDeploy.MUTATION_LOCK) {
+                        JSONObject out = summarizeAcrossProcesses(
+                                capabilities.appCallAll(pkg, "hook_method", call, 30_000L),
+                                "hookedIn", "The hook is installed wherever the method runs.");
 
-                    if (persist) {
-                        SavedHook hook = new SavedHook();
-                        hook.packageName = pkg;
-                        hook.className = className;
-                        hook.methodName = method;
-                        hook.params = args.optString("params", "");
-                        hook.body = SavedHook.BODY_RULE;
-                        // The request itself is the definition, so re-arming is a
-                        // copy rather than a translation that could drift.
-                        hook.spec = call.toString();
-                        hook.effect = reason;
-                        hook.enabled = true;
-                        HookStore.of(context).save(hook);
-                        out.put("saved", true);
-                        out.put("target", hook.target());
-                    } else {
-                        out.put("saved", false);
-                        out.put("note", "persist=false: this hook lives only in the processes"
-                                + " running now, and is gone when they restart.");
+                        if (persist) {
+                            SavedHook hook = new SavedHook();
+                            hook.packageName = pkg;
+                            hook.className = className;
+                            hook.methodName = method;
+                            hook.params = args.optString("params", "");
+                            hook.body = SavedHook.BODY_RULE;
+                            // The request itself is the definition, so re-arming is a
+                            // copy rather than a translation that could drift.
+                            hook.spec = call.toString();
+                            hook.effect = reason;
+                            hook.enabled = true;
+                            HookStore.of(context).save(hook);
+                            // The direct install covers the processes that were
+                            // live above. This fenced reconcile makes those hooks
+                            // library-owned and catches a peer that connected while
+                            // the first fan-out was running.
+                            HookDeploy.syncAllProcesses(context, bridge, pkg,
+                                    context.getApplicationInfo().sourceDir);
+                            out.put("saved", true);
+                            out.put("target", hook.target());
+                            out.put("revision", HookStore.of(context).revision());
+                        } else {
+                            out.put("saved", false);
+                            out.put("note", "persist=false: this hook lives only in the processes"
+                                    + " running now, and is gone when they restart.");
+                        }
+                        return McpTool.json(out);
                     }
-                    return McpTool.json(out);
                 })
                 .build());
 
@@ -1571,43 +1581,50 @@ public final class ToolRegistry {
                     // re-arms the hook on every start. Refusing when nothing is
                     // reachable would leave no way out through the tools at all - which
                     // is what someone hit, and had to work around by hand in the app.
-                    JSONObject call = new JSONObject();
-                    // The module unhooks by the runtime identity, class#method; the id is
-                    // the library's own. One hook therefore means sending its key, rather
-                    // than whatever substring a caller would have had to invent.
-                    call.put("subject", one == null
-                            ? subject : one.className + "#" + one.methodName);
-                    JSONObject out = summarizeAcrossProcesses(
-                            capabilities.appCallAll(pkg, "hook_clear", call, 20_000L),
-                            "clearedIn", "Every process of the package was asked.");
+                    synchronized (HookDeploy.MUTATION_LOCK) {
+                        JSONObject call = new JSONObject();
+                        // The module unhooks by the runtime identity, class#method; the id is
+                        // the library's own. One hook therefore means sending its key, rather
+                        // than whatever substring a caller would have had to invent.
+                        call.put("subject", one == null
+                                ? subject : one.className + "#" + one.methodName);
+                        JSONObject out = summarizeAcrossProcesses(
+                                capabilities.appCallAll(pkg, "hook_clear", call, 20_000L),
+                                "clearedIn", "Every process of the package was asked.");
 
-                    // Forget the definitions as well - and here that is the whole point.
-                    // A saved hook re-arms itself, so clearing only the process would
-                    // bring it back the next time the app starts: the exact opposite of
-                    // what was asked, and for a crashing hook a loop with no end.
-                    JSONArray forgotten = new JSONArray();
-                    if (one != null) {
-                        store.delete(one.id);
-                        forgotten.put(one.target());
-                    } else {
-                        forgotten = forgetHooks(pkg, subject);
+                        // Forget the definitions as well - and here that is the whole point.
+                        // A saved hook re-arms itself, so clearing only the process would
+                        // bring it back the next time the app starts: the exact opposite of
+                        // what was asked, and for a crashing hook a loop with no end.
+                        JSONArray forgotten = new JSONArray();
+                        if (one != null) {
+                            store.delete(one.id);
+                            forgotten.put(one.target());
+                        } else {
+                            forgotten = forgetHooks(pkg, subject);
+                        }
+                        // Publish the new revision before releasing the lock. A process
+                        // that connected during the clear either received this reconcile
+                        // or runs peer-ready afterwards and receives it there.
+                        HookDeploy.syncAllProcesses(context, bridge, pkg,
+                                context.getApplicationInfo().sourceDir);
+                        out.put("forgottenSavedHooks", forgotten);
+                        if (out.optInt("clearedIn", 0) == 0) {
+                            out.put("note", "No process of that package was reachable, so nothing live"
+                                    + " was touched. For a hook that is crashing its app that is not a"
+                                    + " problem - there is nothing left running to unhook - and the"
+                                    + " part that mattered is done: "
+                                    + (forgotten.length() == 0
+                                            ? "no saved definition matched, so nothing changed."
+                                            : forgotten.length() + " saved definition(s) are gone, so"
+                                                    + " that hook will not be armed when the app next"
+                                                    + " starts."));
+                        } else if (forgotten.length() > 0) {
+                            out.put("note", "Also removed from the saved hooks, so it will not come"
+                                    + " back when that application restarts.");
+                        }
+                        return McpTool.json(out);
                     }
-                    out.put("forgottenSavedHooks", forgotten);
-                    if (out.optInt("clearedIn", 0) == 0) {
-                        out.put("note", "No process of that package was reachable, so nothing live"
-                                + " was touched. For a hook that is crashing its app that is not a"
-                                + " problem - there is nothing left running to unhook - and the"
-                                + " part that mattered is done: "
-                                + (forgotten.length() == 0
-                                        ? "no saved definition matched, so nothing changed."
-                                        : forgotten.length() + " saved definition(s) are gone, so"
-                                                + " that hook will not be armed when the app next"
-                                                + " starts."));
-                    } else if (forgotten.length() > 0) {
-                        out.put("note", "Also removed from the saved hooks, so it will not come"
-                                + " back when that application restarts.");
-                    }
-                    return McpTool.json(out);
                 })
                 .build());
 
@@ -1655,34 +1672,39 @@ public final class ToolRegistry {
                             reason);
 
                     requirePeer(pkg);
-                    JSONObject call = new JSONObject();
-                    call.put("source", source);
-                    call.put("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS);
-                    call.put("module_apk", context.getApplicationInfo().sourceDir);
+                    synchronized (HookDeploy.MUTATION_LOCK) {
+                        JSONObject call = new JSONObject();
+                        call.put("source", source);
+                        call.put("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS);
+                        call.put("module_apk", context.getApplicationInfo().sourceDir);
 
-                    JSONArray across = capabilities.appCallAll(pkg, "lua_exec", call, 45_000L);
-                    JSONObject out = summarizeAcrossProcesses(across, "ranIn",
-                            "The script was run in every process of the package.");
+                        JSONArray across = capabilities.appCallAll(pkg, "lua_exec", call, 45_000L);
+                        JSONObject out = summarizeAcrossProcesses(across, "ranIn",
+                                "The script was run in every process of the package.");
 
-                    SavedHook hook = registeredHook(across);
-                    if (hook == null) {
-                        out.put("saved", false);
-                        out.put("warning", "Nothing was saved: the script has to register exactly"
-                                + " one hook. A kept Lua hook arms itself by being run again, so a"
-                                + " script registering none, or several, cannot be kept.");
+                        SavedHook hook = registeredHook(across);
+                        if (hook == null) {
+                            out.put("saved", false);
+                            out.put("warning", "Nothing was saved: the script has to register exactly"
+                                    + " one hook. A kept Lua hook arms itself by being run again, so a"
+                                    + " script registering none, or several, cannot be kept.");
+                            return McpTool.json(out);
+                        }
+                        hook.packageName = pkg;
+                        hook.body = SavedHook.BODY_LUA;
+                        hook.source = source;
+                        if (hook.effect == null || hook.effect.isEmpty()) {
+                            hook.effect = reason;
+                        }
+                        hook.enabled = true;
+                        HookStore.of(context).save(hook);
+                        HookDeploy.syncAllProcesses(context, bridge, pkg,
+                                context.getApplicationInfo().sourceDir);
+                        out.put("saved", true);
+                        out.put("target", hook.target());
+                        out.put("revision", HookStore.of(context).revision());
                         return McpTool.json(out);
                     }
-                    hook.packageName = pkg;
-                    hook.body = SavedHook.BODY_LUA;
-                    hook.source = source;
-                    if (hook.effect == null || hook.effect.isEmpty()) {
-                        hook.effect = reason;
-                    }
-                    hook.enabled = true;
-                    HookStore.of(context).save(hook);
-                    out.put("saved", true);
-                    out.put("target", hook.target());
-                    return McpTool.json(out);
                 })
                 .build());
 

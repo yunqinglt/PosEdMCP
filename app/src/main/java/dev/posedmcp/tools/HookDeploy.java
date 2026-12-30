@@ -2,6 +2,7 @@ package dev.posedmcp.tools;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -15,67 +16,260 @@ import dev.posedmcp.state.SavedHook;
 import dev.posedmcp.xposed.LuaRuntime;
 
 /**
- * Puts saved hooks back into a process.
+ * Reconciles the saved-hook library with live injected processes.
  *
- * <p>A runtime hook lives only in the process it was installed into, and on
- * this device processes are killed constantly - the ROM freezes and reaps
- * background apps within seconds, and every reinstall clears them. Without this,
- * a hook was useful for exactly one sitting, which made the whole observation
- * workflow unreliable in a way that had nothing to do with the analysis.
+ * <p>A runtime hook lives only in the process it was installed into. The app
+ * owns the definitions, but connection callbacks, tool operations and the UI can
+ * all change a package at once. All of those paths take
+ * {@link #MUTATION_LOCK}, so a peer cannot connect between "installed" and
+ * "saved", or read a library that is halfway through a delete.
  *
- * <p>So the app holds the definitions and pushes them in whenever one of a
- * package's processes connects. The push has to happen off the accepting thread
- * (see {@link BridgeServer.PeerListener}) or the reply is never read.
- *
- * <p>"A package's processes" includes the single one behind
- * {@link BridgeServer#SYSTEM_PACKAGE}: system_server is never reaped the way an
- * app is, so a hook there rarely needs putting back - but when it does, it is
- * because system_server itself restarted, which is exactly when nothing else is
- * going to do it.
- *
- * <p>The stored rule is already the request body the module expects, which is
- * why re-arming a value hook is a copy rather than a translation - there is no
- * second spelling of a hook to drift out of step with the first.
+ * <p>Each push is a complete snapshot with the store revision attached. The
+ * receiving registry ignores stale snapshots, removes managed hooks missing
+ * from a newer one, and leaves ad-hoc (persist=false) hooks alone. Older module
+ * processes do not know hook_sync; they fall back to the former per-hook push.
  */
 public final class HookDeploy {
 
     /** Generous: a Lua hook may be re-running a script inside a starting app. */
     private static final long TIMEOUT_MS = 20_000L;
 
+    /**
+     * Shared by peer-ready reconciliation, UI switches and MCP hook tools in the
+     * main process. Reentrant because the outer operations call deployLocked.
+     */
+    public static final Object MUTATION_LOCK = new Object();
+
     private HookDeploy() {
     }
 
-    /** Re-arms every enabled hook of a package in one of its processes. */
+    /** Reconciles one newly connected peer with the current saved library. */
     public static void deploy(Context ctx, BridgeServer bridge, String peerKey, String pkg,
             String moduleApk) {
-        HookStore store = HookStore.of(ctx);
-        List<SavedHook> hooks = store.armedFor(pkg);
-        if (hooks.isEmpty()) {
-            return;
+        synchronized (MUTATION_LOCK) {
+            try {
+                HookStore.of(ctx).pruneFailures(pkg, bridge.peerKeys(pkg));
+                deployLocked(ctx, bridge, peerKey, pkg, moduleApk);
+            } catch (Throwable t) {
+                Logx.w("could not reconcile saved hooks in " + peerKey + ": " + t.getMessage());
+            }
         }
-        if (SavedHook.isSystem(pkg) && HookGuard.suspended(ctx)) {
-            Logx.w("not re-arming " + hooks.size() + " hook(s) into system_server: the rescue"
-                    + " module has them suspended");
-            return;
+    }
+
+    private static JSONObject deployLocked(Context ctx, BridgeServer bridge, String peerKey,
+            String pkg, String moduleApk) throws IOException {
+        HookStore.Snapshot snapshot = HookStore.of(ctx).snapshot();
+        JSONArray desired = desiredFor(ctx, snapshot.hooks, pkg);
+        JSONObject args = new JSONObject();
+        try {
+            args.put("revision", snapshot.revision);
+            args.put("hooks", desired);
+            args.put("module_apk", moduleApk == null ? "" : moduleApk);
+        } catch (Throwable t) {
+            throw new IOException("could not encode hook library revision", t);
         }
-        int armed = 0;
+        try {
+            JSONObject result = bridge.request(peerKey, "hook_sync", args, TIMEOUT_MS);
+            recordOutcome(ctx, desired, peerKey, result);
+            return result;
+        } catch (IOException unsupported) {
+            String message = String.valueOf(unsupported.getMessage());
+            if (!message.contains("unsupported op 'hook_sync'")) throw unsupported;
+            // A process that started before this APK was installed still knows
+            // the old patch ops. Do not strand its hooks until the next reboot.
+            return legacyDeployLocked(ctx, bridge, peerKey, pkg, snapshot, moduleApk);
+        }
+    }
+
+    /**
+     * Enabled saved hooks for one package. System hooks are excluded from the
+     * bootstrap path by HookMirror, and are also withheld from a connected
+     * system_server while the rescue module has suspended them.
+     */
+    private static JSONArray desiredFor(Context ctx, List<SavedHook> hooks, String pkg) {
+        JSONArray desired = new JSONArray();
+        if (SavedHook.isSystem(pkg) && HookGuard.suspended(ctx)) return desired;
         for (SavedHook hook : hooks) {
+            if (!hook.enabled || !hook.packageName.equals(pkg) || hook.id.isEmpty()) continue;
+            if (hook.isSystemHook() != SavedHook.isSystem(pkg)) continue;
+            try {
+                desired.put(hook.toJson());
+            } catch (Throwable ignored) {
+            }
+        }
+        return desired;
+    }
+
+    private static void recordOutcome(Context ctx, JSONArray desired, String peerKey,
+            JSONObject result) throws IOException {
+        JSONArray failures = result.optJSONArray("failures");
+        JSONArray installed = result.optJSONArray("installed");
+        java.util.Map<String, String> failed = new java.util.HashMap<>();
+        if (failures != null) {
+            for (int i = 0; i < failures.length(); i++) {
+                JSONObject row = failures.optJSONObject(i);
+                if (row != null) failed.put(row.optString("id", ""), row.optString("error", "failed"));
+            }
+        }
+        java.util.Set<String> done = new java.util.HashSet<>();
+        if (installed != null) {
+            for (int i = 0; i < installed.length(); i++) done.add(installed.optString(i, ""));
+        }
+        boolean upToDate = result.optBoolean("upToDate", false)
+                && !result.optBoolean("stale", false);
+        if (result.optBoolean("stale", false)) {
+            String reason = "process has a newer hook-library revision "
+                    + result.optLong("appliedRevision", 0L);
+            for (int i = 0; i < desired.length(); i++) {
+                JSONObject hook = desired.optJSONObject(i);
+                if (hook != null) failed.put(hook.optString("id", ""), reason);
+            }
+        }
+        HookStore store = HookStore.of(ctx);
+        for (int i = 0; i < desired.length(); i++) {
+            JSONObject hook = desired.optJSONObject(i);
+            if (hook == null) continue;
+            String id = hook.optString("id", "");
+            if (failed.containsKey(id)) {
+                store.recordApplied(id, peerKey, false, failed.get(id));
+            } else if (upToDate || done.contains(id)) {
+                store.recordApplied(id, peerKey, true, null);
+            }
+        }
+    }
+
+    /** The old protocol for a module process from before revisioned reconcile. */
+    private static JSONObject legacyDeployLocked(Context ctx, BridgeServer bridge, String peerKey,
+            String pkg, HookStore.Snapshot snapshot, String moduleApk) throws IOException {
+        JSONObject result = new JSONObject();
+        JSONArray failures = new JSONArray();
+        int armed = 0;
+        HookStore store = HookStore.of(ctx);
+        for (SavedHook hook : snapshot.hooks) {
+            if (!hook.enabled || !hook.packageName.equals(pkg)) continue;
+            if (hook.isSystemHook() && HookGuard.suspended(ctx)) continue;
             try {
                 push(bridge, peerKey, hook, moduleApk);
-                store.recordApplied(hook.id, true, null);
+                store.recordApplied(hook.id, peerKey, true, null);
                 armed++;
             } catch (Throwable t) {
                 String error = t.getMessage() == null ? String.valueOf(t) : t.getMessage();
-                store.recordApplied(hook.id, false, error);
-                Logx.w("could not re-arm " + hook.target() + " in " + peerKey + ": " + error);
+                store.recordApplied(hook.id, peerKey, false, error);
+                try {
+                    failures.put(new JSONObject().put("id", hook.id).put("error", error));
+                } catch (Throwable ignored) {
+                }
             }
         }
-        Logx.i("re-armed " + armed + "/" + hooks.size() + " hook(s) in " + peerKey);
+        try {
+            result.put("legacy", true).put("armed", armed).put("failures", failures);
+        } catch (Throwable ignored) {
+        }
+        return result;
     }
 
-    /** Sends one hook into one process, and says so if it did not take. */
-    public static JSONObject push(BridgeServer bridge, String peerKey, SavedHook hook,
-            String moduleApk) throws IOException {        if (SavedHook.BODY_LUA.equals(hook.body)) {
+    /**
+     * Arms a saved hook in every process of its package, right now. This is a
+     * reconcile rather than a patch: the store was updated before the UI calls
+     * here, so pushing the complete revision also repairs processes that
+     * connected while the user was making the change.
+     */
+    public static JSONObject applyToAllProcesses(Context ctx, BridgeServer bridge, SavedHook hook,
+            String moduleApk) {
+        JSONObject out = new JSONObject();
+        int applied = 0;
+        JSONArray failures = new JSONArray();
+        synchronized (MUTATION_LOCK) {
+            HookStore.of(ctx).pruneFailures(hook.packageName, bridge.peerKeys(hook.packageName));
+            if (hook.isSystemHook() && HookGuard.suspended(ctx)) {
+                try {
+                    out.put("applied", 0);
+                    out.put("failures", failures);
+                    out.put("suspended", HookGuard.suspension(ctx));
+                } catch (Throwable ignored) {
+                }
+                return out;
+            }
+            for (String peerKey : bridge.peerKeys(hook.packageName)) {
+                try {
+                    JSONObject result = deployLocked(ctx, bridge, peerKey, hook.packageName,
+                            moduleApk);
+                    JSONArray failed = result.optJSONArray("failures");
+                    if (failed != null && failed.length() > 0) {
+                        for (int i = 0; i < failed.length(); i++) failures.put(failed.get(i));
+                    } else {
+                        applied++;
+                    }
+                } catch (Throwable t) {
+                    try {
+                        failures.put(new JSONObject().put("process", peerKey)
+                                .put("error", t.getMessage() == null ? String.valueOf(t)
+                                        : t.getMessage()));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            try {
+                out.put("applied", applied);
+                out.put("failures", failures);
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
+    }
+
+    /** Takes one hook out of every live process of its package, then reconciles. */
+    public static JSONArray clearFromAllProcesses(BridgeServer bridge, SavedHook hook) {
+        JSONObject args = new JSONObject();
+        try {
+            // One special switch can own multiple ROM countermeasures.
+            args.put("subject", hook.isSpecial() ? "" : hook.className + "#" + hook.methodName);
+            args.put("special", hook.special);
+        } catch (Throwable ignored) {
+        }
+        synchronized (MUTATION_LOCK) {
+            JSONArray results = bridge.requestAllProcesses(hook.packageName,
+                    hook.isSpecial() ? "special_hook_clear" : "hook_clear", args, TIMEOUT_MS);
+            return results;
+        }
+    }
+
+    /**
+     * Pulls the current library across all live peers after a definition
+     * changed. A peer that connects after this loop is covered by the same
+     * lock in {@link #deploy}: its peer-ready callback runs afterwards and sees
+     * the new revision.
+     */
+    public static JSONArray syncAllProcesses(Context ctx, BridgeServer bridge, String pkg,
+            String moduleApk) {
+        JSONArray results = new JSONArray();
+        synchronized (MUTATION_LOCK) {
+            for (String peerKey : bridge.peerKeys(pkg)) {
+                JSONObject entry = new JSONObject();
+                try {
+                    entry.put("process", peerKey);
+                    entry.put("ok", true);
+                    entry.put("result", deployLocked(ctx, bridge, peerKey, pkg, moduleApk));
+                } catch (Throwable t) {
+                    try {
+                        entry.put("process", peerKey);
+                        entry.put("ok", false);
+                        entry.put("error", t.getMessage() == null ? String.valueOf(t)
+                                : t.getMessage());
+                    } catch (Throwable ignored) {
+                    }
+                }
+                results.put(entry);
+            }
+            HookStore.of(ctx).pruneFailures(pkg, bridge.peerKeys(pkg));
+        }
+        return results;
+    }
+
+    /** Sends one hook to a process using the original per-hook bridge ops. */
+    private static void push(BridgeServer bridge, String peerKey, SavedHook hook,
+            String moduleApk) throws IOException {
+        if (SavedHook.BODY_LUA.equals(hook.body)) {
             JSONObject args = new JSONObject();
             try {
                 args.put("source", hook.source);
@@ -85,84 +279,23 @@ public final class HookDeploy {
             } catch (Throwable t) {
                 throw new IOException(t);
             }
-            JSONObject result = bridge.request(peerKey, hook.isSpecial() ? "special_hook" : "lua_exec", args, TIMEOUT_MS);
-            // The bridge call succeeding only means the script was run. A script
-            // that threw is a hook that is not armed, and the page has to say so
-            // rather than show a tick it did not earn.
+            JSONObject result = bridge.request(peerKey,
+                    hook.isSpecial() ? "special_hook" : "lua_exec", args, TIMEOUT_MS);
             if (!result.optBoolean("ok", false)) {
                 throw new IOException("the script failed: "
                         + result.optString("error", "unknown error"));
             }
-            return result;
+            return;
         }
-
         JSONObject args;
         try {
             args = new JSONObject(hook.spec);
         } catch (Throwable t) {
             throw new IOException("this hook's stored rule cannot be read back: " + t, t);
         }
-        return bridge.request(peerKey, "hook_method", args, TIMEOUT_MS);
-    }
-
-    /**
-     * Arms one hook in every process of its package, right now.
-     *
-     * <p>Used when the user turns a hook back on from the app: the page is
-     * showing them a switch, and a switch that only takes effect after the next
-     * restart would be a lie about the current state.
-     *
-     * <p>A suspended hook is not armed even from here. The suspension exists
-     * because this hook may be the reason the device cannot finish booting, and
-     * a button that quietly overrode it would make it worthless at the moment it
-     * is needed.
-     */
-    public static JSONObject applyToAllProcesses(Context ctx, BridgeServer bridge, SavedHook hook,
-            String moduleApk) {
-        JSONObject out = new JSONObject();
-        int applied = 0;
-        org.json.JSONArray failures = new org.json.JSONArray();
-        if (hook.isSystemHook() && HookGuard.suspended(ctx)) {
-            try {
-                out.put("applied", 0);
-                out.put("failures", failures);
-                out.put("suspended", HookGuard.suspension(ctx));
-            } catch (Throwable ignored) {
-            }
-            return out;
+        JSONObject result = bridge.request(peerKey, "hook_method", args, TIMEOUT_MS);
+        if (!result.optBoolean("hooked", false)) {
+            throw new IOException("the hook was not installed");
         }
-        for (String peerKey : bridge.peerKeys(hook.packageName)) {
-            try {
-                push(bridge, peerKey, hook, moduleApk);
-                applied++;
-            } catch (Throwable t) {
-                try {
-                    failures.put(new JSONObject()
-                            .put("process", peerKey)
-                            .put("error", t.getMessage() == null ? String.valueOf(t)
-                                    : t.getMessage()));
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        try {
-            out.put("applied", applied);
-            out.put("failures", failures);
-        } catch (Throwable ignored) {
-        }
-        return out;
-    }
-
-    /** Takes one hook out of every live process of its package. */
-    public static org.json.JSONArray clearFromAllProcesses(BridgeServer bridge, SavedHook hook) {
-        JSONObject args = new JSONObject();
-        try {
-            // One special switch can own multiple ROM countermeasures.
-            args.put("subject", hook.isSpecial() ? "" : hook.className + "#" + hook.methodName);
-            args.put("special", hook.special);
-        } catch (Throwable ignored) {
-        }
-        return bridge.requestAllProcesses(hook.packageName,
-                hook.isSpecial() ? "special_hook_clear" : "hook_clear", args, TIMEOUT_MS);
     }
 }

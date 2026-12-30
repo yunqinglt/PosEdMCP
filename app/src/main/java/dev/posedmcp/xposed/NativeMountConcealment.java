@@ -12,7 +12,10 @@ final class NativeMountConcealment {
         requested = active;
         reason = null;
         if (active && NativeFileConcealment.incompatible(target)) {
-            reason = "native loader conflict: libc system hook skipped";
+            NativeHookProfiles.Profile profile = NativeHookProfiles.current();
+            String incompatibility = !profile.supported
+                    ? profile.reason : "native loader conflict";
+            reason = incompatibility + ": libc system hook skipped";
             active = false;
         }
         if (active == configured) return;

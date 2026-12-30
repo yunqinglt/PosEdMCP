@@ -1,7 +1,5 @@
 package dev.posedmcp;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.ClipData;
 import android.content.ClipDescription;
@@ -25,7 +23,6 @@ import android.transition.TransitionManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewAnimationUtils;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
@@ -339,6 +336,10 @@ public class MainActivity extends AppCompatActivity {
             return WindowInsetsCompat.CONSUMED;
         });
         setContentView(layout);
+        // AppCompat recreates this activity for a day/night change. If the old
+        // window was captured by the toggle, put it over the newly themed UI
+        // before its first draw; it will be opened by a circular reveal.
+        ThemeTransition.attachIfPending(this);
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -513,71 +514,21 @@ public class MainActivity extends AppCompatActivity {
             updateThemeButton(button, next);
             return;
         }
-        animateThemeChange(button, next);
+        transitionTheme(button, next);
     }
 
     /**
-     * A circular reveal from the toggle button to the whole window, then the
-     * activity is recreated with the new palette. Only run when the palette
-     * actually changes, so choosing "system" on a matching system stays quiet.
+     * Capture the current window, switch palette, then reveal the newly drawn
+     * activity through that snapshot from the button. Waiting for AppCompat's
+     * recreation before animating is what removes both the flat mask and the
+     * abrupt redraw at the end of the old reveal.
      */
-    private void animateThemeChange(ImageButton button, String next) {
-        final View decor = getWindow().getDecorView();
-        if (!(decor instanceof ViewGroup)) {
-            ThemeMode.setAndApply(this, next);
-            return;
-        }
+    private void transitionTheme(ImageButton button, String next) {
         button.setEnabled(false);
-        final ViewGroup container = (ViewGroup) decor;
-        final View reveal = new View(this);
-        reveal.setBackgroundColor(MaterialColors.getColor(
-                root != null ? root : decor,
-                com.google.android.material.R.attr.colorPrimaryContainer));
-        container.addView(reveal, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        reveal.post(() -> {
-            int[] location = new int[2];
-            button.getLocationInWindow(location);
-            float cx = location[0] + button.getWidth() / 2f;
-            float cy = location[1] + button.getHeight() / 2f;
-            int width = container.getWidth();
-            int height = container.getHeight();
-            float radius = 0f;
-            float[][] corners = {{0, 0}, {width, 0}, {0, height}, {width, height}};
-            for (float[] corner : corners) {
-                radius = Math.max(radius,
-                        (float) Math.hypot(corner[0] - cx, corner[1] - cy));
-            }
+        ThemeTransition.captureAndApply(this, button, () -> {
             try {
-                Animator animator = ViewAnimationUtils.createCircularReveal(
-                        reveal, Math.round(cx), Math.round(cy), 0f, radius);
-                animator.setDuration(360L);
-                animator.setInterpolator(new DecelerateInterpolator());
-                animator.addListener(new AnimatorListenerAdapter() {
-                    private boolean cancelled;
-
-                    @Override
-                    public void onAnimationCancel(Animator animation) {
-                        cancelled = true;
-                    }
-
-                    @Override
-                    public void onAnimationEnd(Animator animation) {
-                        if (cancelled || isFinishing() || isDestroyed()) {
-                            button.setEnabled(true);
-                            return;
-                        }
-                        updateThemeButton(button, next);
-                        ThemeMode.setAndApply(MainActivity.this, next);
-                        button.setEnabled(true);
-                    }
-                });
-                animator.start();
-            } catch (Throwable t) {
-                // A reveal is decoration; never let it block the theme change.
-                container.removeView(reveal);
-                updateThemeButton(button, next);
                 ThemeMode.setAndApply(MainActivity.this, next);
+            } finally {
                 button.setEnabled(true);
             }
         });
@@ -754,6 +705,7 @@ public class MainActivity extends AppCompatActivity {
         JSONObject policy = dev.posedmcp.state.RuntimePolicy.read(this);
         boolean concealOn = policy.optBoolean("concealment", true);
         boolean extendedOn = concealOn && policy.optBoolean("concealment_extended", false);
+        boolean nativeSupported = dev.posedmcp.xposed.NativeHookProfiles.current().supported;
         MaterialSwitch concealment = new MaterialSwitch(this);
         concealment.setText(R.string.scope_concealment);
         concealment.setChecked(concealOn);
@@ -761,8 +713,9 @@ public class MainActivity extends AppCompatActivity {
         content.addView(body(getString(R.string.scope_concealment_body)));
         MaterialSwitch nativeFiles = new MaterialSwitch(this);
         nativeFiles.setText(R.string.scope_native_files);
-        nativeFiles.setChecked(concealOn && policy.optBoolean("concealment_native_files", false));
-        nativeFiles.setEnabled(concealOn);
+        nativeFiles.setChecked(nativeSupported && concealOn
+                && policy.optBoolean("concealment_native_files", false));
+        nativeFiles.setEnabled(nativeSupported && concealOn);
         content.addView(nativeFiles);
         content.addView(body(getString(R.string.scope_native_files_body)));
         MaterialSwitch extended = new MaterialSwitch(this);
@@ -786,8 +739,9 @@ public class MainActivity extends AppCompatActivity {
         content.addView(targets);
         MaterialSwitch nativeMount = new MaterialSwitch(this);
         nativeMount.setText(R.string.scope_native_mount);
-        nativeMount.setChecked(extendedOn && policy.optBoolean("concealment_native_mount", false));
-        nativeMount.setEnabled(extendedOn);
+        nativeMount.setChecked(nativeSupported && extendedOn
+                && policy.optBoolean("concealment_native_mount", false));
+        nativeMount.setEnabled(nativeSupported && extendedOn);
         content.addView(nativeMount);
         content.addView(body(getString(R.string.scope_native_mount_body)));
         concealment.setOnCheckedChangeListener((button, checked) -> {
@@ -800,12 +754,12 @@ public class MainActivity extends AppCompatActivity {
                 extended.setChecked(false);
                 nativeMount.setChecked(false);
             }
-            nativeFiles.setEnabled(checked);
+            nativeFiles.setEnabled(nativeSupported && checked);
             extended.setEnabled(checked);
-            nativeMount.setEnabled(checked && extended.isChecked());
+            nativeMount.setEnabled(nativeSupported && checked && extended.isChecked());
         });
         extended.setOnCheckedChangeListener((button, checked) ->
-                nativeMount.setEnabled(concealment.isChecked() && checked));
+                nativeMount.setEnabled(nativeSupported && concealment.isChecked() && checked));
         MaterialSwitch dns = new MaterialSwitch(this);
         dns.setText(R.string.scope_ad_dns);
         dns.setChecked(policy.optBoolean("ad_dns_enabled", false));
@@ -833,8 +787,10 @@ public class MainActivity extends AppCompatActivity {
                 boolean concealNow = concealment.isChecked();
                 boolean extendedNow = concealNow && extended.isChecked();
                 policy.put("concealment", concealNow)
-                        .put("concealment_native_files", concealNow && nativeFiles.isChecked())
-                        .put("concealment_native_mount", extendedNow && nativeMount.isChecked())
+                        .put("concealment_native_files",
+                                nativeSupported && concealNow && nativeFiles.isChecked())
+                        .put("concealment_native_mount",
+                                nativeSupported && extendedNow && nativeMount.isChecked())
                         .put("concealment_extended", extendedNow)
                         .put("concealment_extended_packages", new JSONArray(selectedPackages))
                         .put("ad_dns_enabled", dns.isChecked()).put("ad_domains", new JSONArray(rules));

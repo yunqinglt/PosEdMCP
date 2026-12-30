@@ -18,7 +18,13 @@ final class ScopeConcealment {
     private static final List<HookApi.Unhook> HANDLES = new ArrayList<>();
     private static final Map<Object, MountViews.Format> PROC_READERS =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final ThreadLocal<Boolean> BYPASS = ThreadLocal.withInitial(() -> false);
+    /**
+     * Per-thread nesting count for callbacks that are reading their own truth.
+     * A boolean cannot survive nesting: an inner cleanup clearing it exposes the
+     * outer callback to its own hooks again. Every use saves and restores this
+     * count in a finally block.
+     */
+    private static final ThreadLocal<Integer> BYPASS = ThreadLocal.withInitial(() -> 0);
     private static volatile boolean enabled;
     private static volatile ClassLoader moduleLoader;
     /** The scoped application itself; its own classes are never hidden from it. */
@@ -27,6 +33,21 @@ final class ScopeConcealment {
     private static boolean installed;
 
     private ScopeConcealment() {}
+
+    private static boolean bypassed() {
+        return BYPASS.get() > 0;
+    }
+
+    private static int enterBypass() {
+        int previous = BYPASS.get();
+        BYPASS.set(previous + 1);
+        return previous;
+    }
+
+    private static void leaveBypass(int previous) {
+        if (previous == 0) BYPASS.remove();
+        else BYPASS.set(previous);
+    }
 
     static boolean hiddenClass(String name) {
         if (name == null) return false;
@@ -177,18 +198,27 @@ final class ScopeConcealment {
 
     /** Removes module/framework frames without touching the app's own stack. */
     static StackTraceElement[] filterTrace(StackTraceElement[] original) {
-        if (original == null || !enabled || BYPASS.get()) return original;
-        java.util.List<StackTraceElement> kept =
-                new java.util.ArrayList<>(original.length);
-        boolean changed = false;
-        for (StackTraceElement frame : original) {
-            if (frame != null && hiddenStackClass(frame.getClassName())) {
-                changed = true;
-            } else {
-                kept.add(frame);
+        if (original == null || !enabled || bypassed()) return original;
+        // Read the original class names, not this module's filtered view of
+        // them. Without the guard the getClassName hook rewrites a hidden frame
+        // to android.os.Handler before this loop sees it, so the loop decides
+        // it is ordinary and keeps it.
+        int previous = enterBypass();
+        try {
+            java.util.List<StackTraceElement> kept =
+                    new java.util.ArrayList<>(original.length);
+            boolean changed = false;
+            for (StackTraceElement frame : original) {
+                if (frame != null && hiddenStackClass(frame.getClassName())) {
+                    changed = true;
+                } else {
+                    kept.add(frame);
+                }
             }
+            return changed ? kept.toArray(new StackTraceElement[0]) : original;
+        } finally {
+            leaveBypass(previous);
         }
-        return changed ? kept.toArray(new StackTraceElement[0]) : original;
     }
 
     private static boolean mappedFile(String line, String name) {
@@ -208,21 +238,20 @@ final class ScopeConcealment {
     }
 
     static boolean externalCaller() {
-        return enabled && !BYPASS.get() && !internalCaller();
+        return enabled && !bypassed() && !internalCaller();
     }
 
     static <T> T internalView(java.util.function.Supplier<T> operation) {
-        boolean previous = BYPASS.get();
-        BYPASS.set(true);
+        int previous = enterBypass();
         try { return operation.get(); }
-        finally { if (previous) BYPASS.set(true); else BYPASS.remove(); }
+        finally { leaveBypass(previous); }
     }
 
     private static boolean hiddenFrame(Object value) {
         if (!(value instanceof StackTraceElement)) return false;
-        BYPASS.set(true);
+        int previous = enterBypass();
         try { return hiddenStackClass(((StackTraceElement) value).getClassName()); }
-        finally { BYPASS.remove(); }
+        finally { leaveBypass(previous); }
     }
 
     static boolean mapsPath(Object arg) {
@@ -254,24 +283,24 @@ final class ScopeConcealment {
         // Installing a boot-class hook invokes reflection and class loading in
         // the framework itself. Do not inspect those calls while its installer
         // is still holding its own locks.
-        BYPASS.set(true);
+        int bypass = enterBypass();
         try {
             HookApi api = Framework.hookApi(loader);
             install(api, BufferedReader.class, "readLine", new Class<?>[0], new HookApi.Callback() {
                 @Override public void after(HookApi.HookParam p) throws Exception {
-                    if (!enabled || BYPASS.get() || p.throwable() != null) return;
+                    if (!enabled || bypassed() || p.throwable() != null) return;
                     MountViews.Format view = PROC_READERS.get(p.thisObject());
                     if (view == null || (view != MountViews.Format.MAPS && !ExtendedConcealment.isEnabled())) return;
                     String line = (String) p.result();
                     if (!MountViews.hidden(line, view) || internalCaller()) return;
-                    BYPASS.set(true);
+                    int readerBypass = enterBypass();
                     try {
                         BufferedReader reader = (BufferedReader) p.thisObject();
                         do { line = reader.readLine(); } while (MountViews.hidden(line, view));
                         // Includes EOF: no fabricated lines, and no recursion on a run
                         // of hidden mappings. Unrelated readers are never rewritten.
                         p.setResult(line);
-                    } finally { BYPASS.remove(); }
+                    } finally { leaveBypass(readerBypass); }
                 }
             });
             for (String type : new String[]{"java.io.FileInputStream", "java.io.FileReader",
@@ -279,7 +308,7 @@ final class ScopeConcealment {
                 try {
                     keep(api.hookAllConstructors(type, new HookApi.Callback() {
                         @Override public void after(HookApi.HookParam p) {
-                            if (!enabled || BYPASS.get() || p.throwable() != null || p.args().length == 0) return;
+                            if (!enabled || bypassed() || p.throwable() != null || p.args().length == 0) return;
                             Object source = p.args()[0];
                             MountViews.Format view = source instanceof String || source instanceof File
                                     ? MountViews.proc(source) : PROC_READERS.get(source);
@@ -293,7 +322,7 @@ final class ScopeConcealment {
             install(api, StackTraceElement.class, "getClassName", new Class<?>[0],
                     new HookApi.Callback() {
                         @Override public void after(HookApi.HookParam p) {
-                            if (enabled && !BYPASS.get() && p.throwable() == null
+                            if (enabled && !bypassed() && p.throwable() == null
                                     && hiddenStackClass((String) p.result()) && !internalCaller()) {
                                 p.setResult("android.os.Handler");
                             }
@@ -305,7 +334,7 @@ final class ScopeConcealment {
                         : "android.os.Handler.dispatchMessage(Handler.java)";
                 install(api, StackTraceElement.class, name, new Class<?>[0], new HookApi.Callback() {
                     @Override public void after(HookApi.HookParam p) {
-                        if (enabled && !BYPASS.get() && p.throwable() == null
+                        if (enabled && !bypassed() && p.throwable() == null
                                 && hiddenFrame(p.thisObject()) && !internalCaller()) {
                             p.setResult(name.equals("toString") ? new StackTraceElement(
                                     "android.os.Handler", "dispatchMessage", "Handler.java",
@@ -317,23 +346,32 @@ final class ScopeConcealment {
             install(api, ClassLoader.class, "loadClass", new Class<?>[]{String.class}, classLookup());
             install(api, ClassLoader.class, "loadClass", new Class<?>[]{String.class, boolean.class},
                     classLookup());
-            install(api, Method.class, "getModifiers", new Class<?>[0], new HookApi.Callback() {
-                @Override public void after(HookApi.HookParam p) {
-                    if (!enabled || BYPASS.get() || p.throwable() != null) return;
-                    Method method = (Method) p.thisObject();
-                    // Preserve genuine JNI methods. Only methods we installed hooks on
-                    // can have the hook framework's synthetic native bit removed.
-                    if (HookVisibility.maskNative(method) && !internalCaller()) {
-                        p.setResult(((Integer) p.result()) & ~Modifier.NATIVE);
+            // Do not hook Method.getModifiers on libxposed. That API calls the
+            // target's modifiers while installing a hooker; once this hook is
+            // installed, the installer re-enters the same dispatch chain and a
+            // 512-frame stack overflow kills every scoped process, even with
+            // every callback bypassed. The classic backend does not use this
+            // reflective install path, so keep the cosmetic native-bit view
+            // there; hiding a synthetic flag is never worth an app crash.
+            if (Framework.backend() == Framework.Backend.CLASSIC) {
+                install(api, Method.class, "getModifiers", new Class<?>[0], new HookApi.Callback() {
+                    @Override public void after(HookApi.HookParam p) {
+                        if (!enabled || bypassed() || p.throwable() != null) return;
+                        Method method = (Method) p.thisObject();
+                        // Preserve genuine JNI methods. Only methods we installed
+                        // hooks on have the framework's synthetic native bit.
+                        if (HookVisibility.maskNative(method) && !internalCaller()) {
+                            p.setResult(((Integer) p.result()) & ~Modifier.NATIVE);
+                        }
                     }
-                }
-            });
+                });
+            }
             install(api, Class.class, "forName",
                     new Class<?>[]{String.class, boolean.class, ClassLoader.class}, classForName());
             install(api, ClassLoader.class, "findLoadedClass", new Class<?>[]{String.class},
                     new HookApi.Callback() {
                         @Override public void before(HookApi.HookParam p) {
-                            if (!enabled || BYPASS.get() || p.args().length == 0
+                            if (!enabled || bypassed() || p.args().length == 0
                                     || !hiddenLookupName((String) p.args()[0])
                                     || moduleLoader((ClassLoader) p.thisObject())
                                     || frameworkCaller()
@@ -345,7 +383,7 @@ final class ScopeConcealment {
                 install(api, ClassLoader.class, name, new Class<?>[]{String.class},
                         new HookApi.Callback() {
                             @Override public void before(HookApi.HookParam p) {
-                                if (!enabled || BYPASS.get() || p.args().length == 0
+                                if (!enabled || bypassed() || p.args().length == 0
                                         || !moduleResource(p.args()[0])
                                         || moduleLoader((ClassLoader) p.thisObject())
                                         || frameworkCaller()
@@ -357,7 +395,7 @@ final class ScopeConcealment {
             }
             install(api, Thread.class, "getName", new Class<?>[0], new HookApi.Callback() {
                 @Override public void after(HookApi.HookParam p) {
-                    if (!enabled || BYPASS.get() || p.throwable() != null
+                    if (!enabled || bypassed() || p.throwable() != null
                             || !(p.result() instanceof String)
                             || !hiddenThreadName((String) p.result())
                             || !ScopeConcealment.externalCaller()) return;
@@ -369,7 +407,7 @@ final class ScopeConcealment {
             install(api, Thread.class, "getAllStackTraces", new Class<?>[0],
                     new HookApi.Callback() {
                         @Override public void after(HookApi.HookParam p) {
-                            if (!enabled || BYPASS.get() || p.throwable() != null
+                            if (!enabled || bypassed() || p.throwable() != null
                                     || !(p.result() instanceof java.util.Map<?, ?>)
                                     || !ScopeConcealment.externalCaller()) return;
                             java.util.Map<?, ?> original = (java.util.Map<?, ?>) p.result();
@@ -395,7 +433,7 @@ final class ScopeConcealment {
             for (Class<?> owner : new Class<?>[]{Thread.class, Throwable.class}) {
                 install(api, owner, "getStackTrace", new Class<?>[0], new HookApi.Callback() {
                     @Override public void after(HookApi.HookParam p) {
-                        if (!enabled || BYPASS.get() || p.throwable() != null
+                        if (!enabled || bypassed() || p.throwable() != null
                                 || !(p.result() instanceof StackTraceElement[])
                                 || !ScopeConcealment.externalCaller()) return;
                         p.setResult(filterTrace((StackTraceElement[]) p.result()));
@@ -413,7 +451,7 @@ final class ScopeConcealment {
                     EnvironmentViews.PROPERTY);
             Logx.i("scope concealment installed (" + failures + " failed hooks)");
         } finally {
-            BYPASS.remove();
+            leaveBypass(bypass);
             enabled = active;
         }
     }
@@ -421,7 +459,7 @@ final class ScopeConcealment {
     private static HookApi.Callback classLookup() {
         return new HookApi.Callback() {
             @Override public void before(HookApi.HookParam p) {
-                if (enabled && !BYPASS.get() && p.args().length > 0
+                if (enabled && !bypassed() && p.args().length > 0
                         && hiddenLookupName((String) p.args()[0])
                         && !moduleLoader((ClassLoader) p.thisObject())
                         && !frameworkCaller() && !internalCaller()) {
@@ -436,7 +474,7 @@ final class ScopeConcealment {
     private static HookApi.Callback classForName() {
         return new HookApi.Callback() {
             @Override public void before(HookApi.HookParam p) {
-                if (!enabled || BYPASS.get() || p.args().length < 3
+                if (!enabled || bypassed() || p.args().length < 3
                         || !(p.args()[0] instanceof String)
                         || !hiddenClass((String) p.args()[0])) return;
                 Object loader = p.args()[2];
@@ -467,8 +505,8 @@ final class ScopeConcealment {
     }
 
     private static boolean internalCaller() {
-        if (BYPASS.get()) return true;
-        BYPASS.set(true);
+        if (bypassed()) return true;
+        int bypass = enterBypass();
         try {
             for (StackTraceElement frame : new Throwable().getStackTrace()) {
                 String name = frame.getClassName();
@@ -490,7 +528,7 @@ final class ScopeConcealment {
                 return name.startsWith("dev.posedmcp.");
             }
             return false;
-        } finally { BYPASS.remove(); }
+        } finally { leaveBypass(bypass); }
     }
 
     /**
@@ -504,8 +542,8 @@ final class ScopeConcealment {
      * framework or module frame on the stack makes this a no-op.
      */
     private static boolean frameworkCaller() {
-        if (BYPASS.get()) return true;
-        BYPASS.set(true);
+        if (bypassed()) return true;
+        int bypass = enterBypass();
         try {
             for (StackTraceElement frame : new Throwable().getStackTrace()) {
                 String name = frame.getClassName();
@@ -516,7 +554,7 @@ final class ScopeConcealment {
                 }
             }
             return false;
-        } finally { BYPASS.remove(); }
+        } finally { leaveBypass(bypass); }
     }
 
     private static void install(HookApi api, Class<?> type, String name, Class<?>[] params,
