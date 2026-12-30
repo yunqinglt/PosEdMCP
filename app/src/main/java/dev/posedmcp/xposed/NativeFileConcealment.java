@@ -13,9 +13,10 @@ final class NativeFileConcealment {
         // Confirmed on China Mobile 12.5.5: libc open's backup jumped into a
         // non-executable CFI mapping / recursed at filtered_open. Do not install
         // this native surface in that app, even when the experimental switch is on.
-        boolean incompatible = incompatible(target);
-        compatibilityReason = incompatible ? "native loader conflict: libc file hooks skipped" : null;
-        active = active && !incompatible;
+        String incompatibility = incompatibility(target);
+        compatibilityReason = incompatibility == null ? null
+                : incompatibility + ": libc file hooks skipped";
+        active = active && incompatibility == null;
         String signature = requested + ":" + active + ":" + target;
         if (signature.equals(applied)) return;
         enabled = false;
@@ -31,13 +32,21 @@ final class NativeFileConcealment {
         JSONObject out = new JSONObject();
         try {
             out.put("state", state).put("requested", requested).put("enabled", enabled);
+            out.put("profile", NativeHookProfiles.current().id);
             if (compatibilityReason != null) out.put("compatibilityReason", compatibilityReason);
             if (NativeRuntime.isReady()) out.put("native", NativeRuntime.concealmentFilesStatus());
         } catch (Throwable t) { try { out.put("error", String.valueOf(t)); } catch (Exception ignored) {} }
         return out;
     }
     static boolean incompatible(String target) {
-        return "com.greenpoint.android.mc10086.activity".equals(target);
+        return incompatibility(target) != null;
+    }
+
+    private static String incompatibility(String target) {
+        NativeHookProfiles.Profile profile = NativeHookProfiles.current();
+        if (!profile.supported) return profile.reason;
+        return "com.greenpoint.android.mc10086.activity".equals(target)
+                ? "native loader conflict" : null;
     }
     private NativeFileConcealment() {}
 }

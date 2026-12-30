@@ -1,5 +1,6 @@
 package fixture;
 
+import android.os.Build;
 import dev.posedmcp.xposed.NativeRuntime;
 import org.json.JSONObject;
 
@@ -16,6 +17,20 @@ public final class NativeCompatibilityRegression {
                 "status", new Class<?>[0]);
     }
     public static void main(String[] args) throws Exception {
+        Build.VERSION.SDK_INT = 37;
+        configure(true, "example.app");
+        check(NativeRuntime.loads == 0 && NativeRuntime.configurations == 0
+                        && status().getString("compatibilityReason").contains("arm64-v8a/api37"),
+                "unvalidated arm64-v8a/API 37 profile must fail closed");
+        Build.SUPPORTED_ABIS = new String[]{"x86_64"};
+        Build.VERSION.SDK_INT = 36;
+        configure(true, "example.app");
+        check(NativeRuntime.loads == 0 && NativeRuntime.configurations == 0
+                        && "x86_64/api36".equals(status().getString("profile"))
+                        && status().getString("compatibilityReason").contains("ABI x86_64"),
+                "a device whose primary ABI is not arm64-v8a must fail closed");
+        Build.SUPPORTED_ABIS = new String[]{"arm64-v8a"};
+        Build.VERSION.SDK_INT = 36;
         configure(false, "example.app");
         check(NativeRuntime.loads == 0 && NativeRuntime.configurations == 0, "disabled path must not load a library");
         configure(true, "com.greenpoint.android.mc10086.activity");

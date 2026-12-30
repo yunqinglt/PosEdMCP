@@ -12,6 +12,7 @@ try {
         'tests/EnvironmentConcealmentRegression.java', 'tests/stubs/dev/posedmcp/xposed/NativeRuntime.java',
         'tests/stubs/dalvik/system/DexPathList.java',
         'tests/stubs/android/os/Process.java', 'tests/stubs/android/os/Bundle.java',
+        'tests/stubs/android/os/Build.java',
         'tests/stubs/android/content/Context.java', 'tests/stubs/android/content/pm/ApplicationInfo.java',
         'tests/stubs/android/content/pm/PackageManager.java', 'tests/stubs/android/util/AtomicFile.java',
         'tests/stubs/android/content/pm/ParceledListSlice.java',
@@ -35,12 +36,14 @@ try {
         'app/src/main/java/dev/posedmcp/xposed/DexPathConcealment.java',
         'app/src/main/java/dev/posedmcp/xposed/FrameworkFileConcealment.java',
         'app/src/main/java/dev/posedmcp/xposed/NativeFileConcealment.java',
+        'app/src/main/java/dev/posedmcp/xposed/NativeHookProfiles.java',
         'app/src/main/java/dev/posedmcp/xposed/ConcealmentPackages.java',
         'app/src/main/java/dev/posedmcp/xposed/PackageConcealment.java',
         'app/src/main/java/dev/posedmcp/xposed/PackageListFilter.java',
         'app/src/main/java/dev/posedmcp/xposed/HookVisibility.java',
         'app/src/main/java/dev/posedmcp/xposed/Framework.java',
         'app/src/main/java/dev/posedmcp/xposed/XposedHookApi.java',
+        'app/src/main/java/dev/posedmcp/xposed/HookReentry.java',
         'app/src/main/java/dev/posedmcp/xposed/LibXposedHookApi.java')
     New-Item -ItemType Directory -Force .tools/runtime-test-classes | Out-Null
     & "$JavaDirectory/bin/javac.exe" -encoding UTF-8 -cp $classpath -d .tools/runtime-test-classes @sources

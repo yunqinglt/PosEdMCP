@@ -9,7 +9,6 @@ import org.json.JSONObject;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -23,7 +22,6 @@ import dev.posedmcp.plugin.HookApi;
 import dev.posedmcp.plugin.PluginContext;
 import dev.posedmcp.plugin.PluginEntry;
 import dev.posedmcp.state.HookMirror;
-import dev.posedmcp.state.SavedHook;
 
 /**
  * Lives inside each scoped application's process.
@@ -40,10 +38,6 @@ public final class AppHost {
     private static final Map<String, Loaded> LOADED = new ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicBoolean INSTALLED =
             new java.util.concurrent.atomic.AtomicBoolean(false);
-    /** Guards the one arming from the library that is worth doing. */
-    private static final java.util.concurrent.atomic.AtomicBoolean ARMED_FROM_LIBRARY =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
-
     private static volatile BridgeClient client;
     private static final Object BOOTSTRAP_LOCK = new Object();
     /** What the framework said this package is, before an Application exists. */
@@ -164,13 +158,16 @@ public final class AppHost {
      * ordinary bridge push delivers it again.
      */
     private static void maybeArmFromLibrary(String packageName, ClassLoader appClassLoader) {
-        String blob = pendingLibrary;
-        if (blob == null || currentApplication() == null) {
+        String blob;
+        Context context;
+        synchronized (BOOTSTRAP_LOCK) {
+            blob = pendingLibrary;
+            context = currentApplication();
+        }
+        if (blob == null || context == null) {
             return;
         }
-        if (ARMED_FROM_LIBRARY.compareAndSet(false, true)) {
-            armFromLibrary(packageName, appClassLoader, blob);
-        }
+        armFromLibrary(packageName, appClassLoader, context, blob);
     }
 
     private static void installBlocking(String packageName, ClassLoader appClassLoader) {
@@ -253,6 +250,11 @@ public final class AppHost {
             // swallowed. Asked for by the app in the moment before it freezes
             // this process - a frozen process answers nothing.
             bridge.registerHandler("probe_snapshot", args -> ProbeOps.threadSnapshot());
+            // The saved library is a revisioned whole, not a list of patches.
+            // This replaces stale bootstrap state, including removals.
+            bridge.registerHandler("hook_sync",
+                    args -> HookLibraryLoader.sync(packageName, appClassLoader,
+                            currentApplication(), args));
             bridge.registerHandler("diagnostics", args -> new JSONObject()
                     .put("framework", Framework.describe()).put("log", Logx.recent())
                     .put("builtins", builtinStatus()).put("adDns", AdDnsPolicy.status()));
@@ -351,49 +353,20 @@ public final class AppHost {
      * into every process that connects, so a hook missed here still arrives -
      * later, which is the whole thing this is for, but not never.
      */
-    private static void armFromLibrary(String packageName, ClassLoader appClassLoader, String blob) {
-        List<JSONObject> hooks;
+    private static void armFromLibrary(String packageName, ClassLoader appClassLoader,
+            Context context, String blob) {
         try {
-            hooks = HookMirror.forPackage(blob, packageName);
-        } catch (Throwable t) {
-            Logx.w("could not read the hook library for " + packageName + ": " + t);
-            return;
-        }
-        if (hooks.isEmpty()) {
-            return;
-        }
-        long started = System.currentTimeMillis();
-        int armed = 0;
-        for (JSONObject hook : hooks) {
-            try {
-                armOne(hook, packageName, appClassLoader);
-                armed++;
-            } catch (Throwable t) {
-                Logx.w("could not arm " + hook.optString("className") + "#"
-                        + hook.optString("methodName") + " from the library: " + t);
+            JSONObject result = HookLibraryLoader.restore(
+                    packageName, appClassLoader, context, blob);
+            if (result.optBoolean("ignoredLegacy", false)) return;
+            JSONArray failures = result.optJSONArray("failures");
+            if (failures != null && failures.length() > 0) {
+                Logx.w("saved hook snapshot " + result.optLong("revision", 0L)
+                        + " was not fully installed in " + packageName + ": " + failures);
             }
+        } catch (Throwable t) {
+            Logx.w("could not arm the hook library for " + packageName + ": " + t);
         }
-        Logx.i("armed " + armed + "/" + hooks.size() + " hook(s) from the library in "
-                + (System.currentTimeMillis() - started) + "ms");
-    }
-
-    /** One mirrored definition, through the same calls the bridge handlers use. */
-    private static void armOne(JSONObject hook, String packageName, ClassLoader appClassLoader)
-            throws Exception {
-        if (SavedHook.BODY_LUA.equals(hook.optString("body", SavedHook.BODY_RULE))) {
-            LuaRuntime.exec(packageName, appClassLoader, currentApplication(),
-                    hook.optString("source", ""), LuaRuntime.DEFAULT_MAX_INSTRUCTIONS,
-                    hook.optString("special", ""));
-            return;
-        }
-        JSONObject spec = new JSONObject(hook.optString("spec", "{}"));
-        HookRegistry.install(
-                spec.optString("class", ""),
-                spec.optString("method", ""),
-                spec.optString("params", ""),
-                spec.optInt("max_records", 200),
-                spec,
-                appClassLoader);
     }
 
     /**

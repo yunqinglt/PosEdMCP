@@ -7,7 +7,15 @@ phone or changes system_server. It covers owner coexistence, reapply, nested
 records, independent pause (including multiple methods under one special owner),
 ordinary clear, exact package/subprocess matching, HyperOS cleaner versus manual
 force-stop reasons (84 cases across both scripts), and ColorOS Hans importance
-exemption restricted to Deploy (6 cases).
+exemption restricted to Deploy (6 cases). It also covers revisioned library
+reconciliation, stale-snapshot fencing, failed-snapshot rollback, equal-revision
+self-healing, cleared-callback fencing, concurrent install/clear, the process-wide
+hook store lock, per-peer installation status, revisioned bootstrap filtering,
+and the pure geometry of the day/night circular reveal. The hook-store stubs
+under `tests/hook-stubs` exist only in the host harness and are not packaged.
+The runtime suite additionally guards libxposed callback re-entry before and
+after, nested `ScopeConcealment` bypass restoration, and the ABI/SDK profile
+gate that prevents unvalidated experimental libc trampolines from loading.
 
 The host JVM also needs `org.json:json:20240303` (Android provides it on device).
 Download https://repo.maven.apache.org/maven2/org/json/json/20240303/json-20240303.jar

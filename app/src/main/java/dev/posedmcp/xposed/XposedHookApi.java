@@ -29,6 +29,10 @@ public final class XposedHookApi implements HookApi {
     // verification before installing one, to avoid waiting on its own verifier.
     private static final HookParamAdapter PARAM_ADAPTER_WARMUP = new HookParamAdapter(null);
 
+    static {
+        HookReentry.warmup();
+    }
+
     private final ClassLoader classLoader;
 
     public XposedHookApi(ClassLoader classLoader) {
@@ -108,12 +112,24 @@ public final class XposedHookApi implements HookApi {
         return new XC_MethodHook() {
             @Override
             protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                callback.before(new HookParamAdapter(param));
+                if (HookReentry.inCallback()) return;
+                int previous = HookReentry.enter();
+                try {
+                    callback.before(new HookParamAdapter(param));
+                } finally {
+                    HookReentry.leave(previous);
+                }
             }
 
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                callback.after(new HookParamAdapter(param));
+                if (HookReentry.inCallback()) return;
+                int previous = HookReentry.enter();
+                try {
+                    callback.after(new HookParamAdapter(param));
+                } finally {
+                    HookReentry.leave(previous);
+                }
             }
         };
     }

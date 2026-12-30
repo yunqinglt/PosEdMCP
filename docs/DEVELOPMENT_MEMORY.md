@@ -1,6 +1,30 @@
 # PosEdMCP 开发记忆
 
-更新：2026-12-15。用户长期使用反馈，后续开发需延续。
+更新：2026-12-30。用户长期使用反馈，后续开发需延续。
+
+## 2026-12-30：v1.2.0-rootless 同步与模拟器发布
+
+- 从 master 1.2.0（790a68b）单提交移植公共修复，保留本分支 libsu 后端、Rootless 权限
+  面板、资源标签和构建配置。版本 `versionCode=31`、`versionName=1.2.0-rootless`。
+- 合并内容：钩子库 revision/完整快照同步与并发锁；`HookRegistry` 回调 fencing 与旧进程
+  兼容；libxposed 安装期 `Method.getModifiers` 递归修复、两后端 `HookReentry` 防护与
+  `ScopeConcealment` 可嵌套旁路、原始栈过滤；原生 ABI/API 配置 `NativeHookProfiles`
+  对 SDK37+ 及未登记组合 fail-closed；主题 PixelCopy+裁孔式圆形扩散。
+- 本轮只做 Rootless 构建与 Android 16 模拟器验证；不修改已在 Android 17 手机上恢复的
+  普通版。发布标签 `v1.2.0-rootless`，不改变 `v1.2.0` 的 Latest 普通版。
+- 正式分发 `dist/PosEdMCP-1.2.0-rootless.apk`：22,829,247 字节，SHA-256
+  `C338B8493B005610F060EE6FACD6C093EE20EAE9865A852F9E2356DF9214336E`。
+  官方包仅 arm64-v8a，x86_64 模拟器验证包用 ignored `.tools/expressive-ui-avd/build`
+  加 `emulator.gradle` 排除 native 库、distribution=true 构建；不改正式 APK。
+- 模拟器 Android16/SDK36：Rootless 标签可见、无 Debug 标签，MCP 报 libsu backend
+  rootGranted=false/shellAvailable=true/mode=app/uid10157；主题循环回原 Light，
+  Rootless 标识保持，无 Fatal。真实 libsu AAR fixture `passed=true, assertions=18`，
+  测试后卸载。
+- 主机：Rootless 构建通过；lint 0 errors/78 warnings；hooks 全部通过；runtime 276
+  assertions；transport 19；collector 5。运行时用 E:\posedmcp-rootless ASCII junction
+  运行，否则 WinLibs 在中文 worktree 路径下找不到 crt 对象；是测试工具路径限制，不改产品。
+  `.tools/test-libs`、`.gradle-home`、`.tools/gradle-8.14.3` 是 ignored junction，复用
+  主工作树依赖，不进入提交。
 
 ## 2026-12-15：1.1.14（versionCode 30）——分享导入导出、更新检查与 Lua 桥接
 

@@ -47,12 +47,29 @@ public final class HookMirror {
      * Binder service.
      */
     public static final String KEY = "hooks";
+    private static final String KEY_REVISION = "revision";
+    private static final String KEY_HOOKS = "hooks";
+    private static final int SCHEMA = 2;
 
     private HookMirror() {
     }
 
-    /** The whole library as JSON: every enabled hook that is not a system hook. */
+    /**
+     * Legacy list-only encoding, kept for callers that only need a hook list.
+     * New bootstrap blobs use {@link #encode} so their age can be checked.
+     */
     public static String json(List<SavedHook> hooks) {
+        return encode(hooks, 1L).toString();
+    }
+
+    /**
+     * The whole library plus the store revision it came from.
+     *
+     * <p>Revision fencing is what prevents an old Binder/bootstrap blob from
+     * reinstalling a hook the user has just disabled or deleted. A process
+     * cannot tell an old list from a new one without this envelope.
+     */
+    public static JSONObject encode(List<SavedHook> hooks, long revision) {
         JSONArray array = new JSONArray();
         for (SavedHook hook : hooks) {
             if (!hook.enabled || hook.isSystemHook()) {
@@ -63,7 +80,14 @@ public final class HookMirror {
             } catch (Throwable ignored) {
             }
         }
-        return array.toString();
+        JSONObject out = new JSONObject();
+        try {
+            out.put("schema", SCHEMA);
+            out.put("revision", Math.max(1L, revision));
+            out.put("hooks", array);
+        } catch (Throwable ignored) {
+        }
+        return out;
     }
 
     /**
@@ -81,7 +105,7 @@ public final class HookMirror {
             return out;
         }
         try {
-            JSONArray array = new JSONArray(blob);
+            JSONArray array = hooks(blob);
             for (int i = 0; i < array.length(); i++) {
                 JSONObject entry = array.optJSONObject(i);
                 if (entry != null && packageName.equals(entry.optString("packageName", ""))) {
@@ -92,5 +116,26 @@ public final class HookMirror {
             dev.posedmcp.Logx.w("the hook library is not readable JSON: " + t);
         }
         return out;
+    }
+
+    /**
+     * Revision carried by a bootstrap blob, or zero for the old list-only form.
+     */
+    public static long revision(String blob) {
+        if (blob == null || blob.isEmpty()) return 0L;
+        try {
+            JSONObject envelope = new JSONObject(blob);
+            return envelope.optLong(KEY_REVISION, 0L);
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    /** The hook array extracted from either the new envelope or the legacy list. */
+    public static JSONArray hooks(String blob) throws org.json.JSONException {
+        String text = blob == null ? "" : blob.trim();
+        if (text.startsWith("[")) return new JSONArray(text);
+        JSONArray hooks = new JSONObject(text).optJSONArray(KEY_HOOKS);
+        return hooks == null ? new JSONArray() : hooks;
     }
 }
