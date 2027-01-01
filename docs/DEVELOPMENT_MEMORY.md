@@ -2,6 +2,17 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：覆盖发布 v1.2.1-rootless（纳入更新横幅修复）
+
+- 用户授权推送提交并覆盖现版 v1.2.1。Rootless `ca045e9` 与普通版 `4060378` 同步；
+  重新用 `tools/release.sh` 产出 `dist/PosEdMCP-1.2.1-rootless.apk`：23,122,235 字节，
+  SHA-256 `A444D7B9AB6BABD19D0092DBD9A67CF83E68C2DF055D1AE4DFE7FFE232652429`。
+  仍 `versionName=1.2.1-rootless / versionCode=32`、仅 arm64-v8a、原 Debug 证书；
+  DEX 中确认含 `UpdateCadence` / `shouldRefreshForeground` 修复，dist 与构建输出一致。
+- guard 保持 1.0，SHA-256 `C27740D67CE2E0E405C0F53C88BE105462C89B9D0A6CAF1B11914EFE87312BA6`。
+  发布说明更新新哈希与本轮修复；把 `master`/`rootless` 和两个 annotated tag 推送到
+  含修复的提交，覆盖 GitHub 资产与说明，完成后核对远端哈希和 Latest 普通版。
+
 ## 2027-01-01：Rootless 同步更新横幅刷新修复
 
 - 按双分支默认同步约定，将 master `4060378` 的更新检查修复移植到 Rootless：

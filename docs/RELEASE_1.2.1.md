@@ -30,6 +30,17 @@ Rootless `v1.2.1-rootless`，`versionName = 1.2.1-rootless`，`versionCode = 32`
   Rootless 资源标签与独立更新检查标签保持原样。没有加入普通版专属的 root 行为。
 - Rootless 分支继续用 libsu 真实 AAR 运行夹具验证无 root 行为；本轮没有新增系统/root 权限。
 
+## 同步更新横幅刷新修复
+
+- 同步普通版 `4060378`：更新检查不再用持久化 `attempt_at` 阻止应用重新打开后联网；
+  每进程单调度链，进程启动立即检查；`MainActivity.onResume` 60 秒内存防抖后刷新，
+  成功检查才回调主线程并排 6 小时，失败 15 分钟重试，前台刷新接管旧截止时间。
+- Rootless 继续按 `v<version>-rootless` 和 `PosEdMCP-<version>-rootless.apk` 选择本版本
+  的 Release，与普通版同时发布不会串版。新增 `UpdateCadence` / `UpdateCadenceRegression`，
+  Rootless hooks 回归通过。
+- `v1.2.1-rootless` 标签和资产重新构建覆盖早期构建，仍为 `versionCode=32 /
+  versionName=1.2.1-rootless`，不另增版本。
+
 ## 验证
 
 - Rootless `:app:assembleDebug`、distribution 构建通过；`:app:lintDebug` **0 errors**，
@@ -39,11 +50,12 @@ Rootless `v1.2.1-rootless`，`versionName = 1.2.1-rootless`，`versionCode = 32`
 - Android 16 / SDK36 / x86_64 模拟器以 `emulator.gradle` 去掉仅 arm64 的原生库并设置
   `posedmcp.distribution=true` 构建：显示 `Rootless` 标签、无 Debug 标签；关于页
   “Open logs” FAB 正常打开 `LogActivity`，日志标题/清除/筛选/搜索/日期控件可见。
-- 正式分发 `dist/PosEdMCP-1.2.1-rootless.apk`：22,901,228 字节，`versionCode=32`，
+- 重新构建的正式分发 `dist/PosEdMCP-1.2.1-rootless.apk`：23,122,235 字节，`versionCode=32`，
   `versionName=1.2.1-rootless`，原 Android Debug 证书（SHA-256 指纹
   `a91bdefe3ae18fb0db4d93494d9cd04e9923eaaf5c781ac5b816897248028a71`），仅 arm64-v8a；
-  SHA-256 `C3D89A8561BE24B63509EA67CDB1BCB196AE8595087BA9BFDD4DE238E9B92FE3`。
-  发布包与本地构建输出逐字节一致；guard 模块仍为 1.0，ZIP SHA-256
+  SHA-256 `A444D7B9AB6BABD19D0092DBD9A67CF83E68C2DF055D1AE4DFE7FFE232652429`。
+  DEX 中核对包含 `UpdateCadence`/`shouldRefreshForeground` 更新修复。
+ 发布包与本地构建输出逐字节一致；guard 模块仍为 1.0，ZIP SHA-256
   `C27740D67CE2E0E405C0F53C88BE105462C89B9D0A6CAF1B11914EFE87312BA6`。
 - 模拟器 x86_64 构建不含原生隐藏库，不把 libc 实验钩子作为该轮模拟器验证项；
   `NativeHookProfiles` 的 ABI/API 拒绝逻辑由既有主机回归覆盖。未进行 LSPatch 真机全链路测试。
