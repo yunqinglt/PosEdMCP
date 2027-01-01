@@ -2,6 +2,32 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：修复关于页不提示更新版本
+
+- 用户故意离线以验证 1.2.1 发布的更新横幅，重新打开关于页仍无提示。真机
+  `updater.xml` 证实：上次成功检查是 17:37（当时最新仍是 1.2.0，缓存正确为无更新），
+  1.2.1 到 18:40/18:41 才发布；`check()` 却把已持久化的 `attempt_at` 当 6 小时门禁，
+  直接 `return true` 既不联网也不触发回调。另有两个时序问题：同一进程存活时重新打开
+  Activity 不重新安排检查；`start()` 先于 `setListener()`，快速完成的回调可能丢失。
+- `UpdateChecker` 改为每进程一条 `ScheduledFuture` 链：`Application.onCreate` 首次立即
+  检查；`MainActivity.onResume` 调 `UpdateChecker.refresh`，取消尚未到期的下一次检查并
+  立刻刷新。前台刷新只认本进程 `elapsedRealtime` 的 60 秒防抖，不再读取持久化
+  `attempt_at` 作为跳过条件；应用新进程启动必定联网。
+- 成功检查（无论有无新版本）后才在主线程通知监听器并重新排 6 小时；失败不写成功缓存，
+  15 分钟重试，被前台 refresh 接管时替换旧截止时间而不会并行堆任务。监听器新增按 token
+  清除，避免 Activity 重建时旧实例误清新回调。`attempt_at`/`checked_at` 仍写入供诊断。
+- 新增无 Android 依赖的 `UpdateCadence` 时间策略（6 小时成功间隔、15 分钟失败重试、
+  60 秒前台防抖），`UpdateCadenceRegression` 覆盖边界并与 hooks 一道通过。
+- Android17 / PLZ110 真机复现并验证：
+  * 旧版 1.2.0 / code31 保留故障缓存 17:37、无 version：安装带修复的旧版本号候选，
+    启动后缓存变为 current `attempt_at=1798800601959`、`checked_at=1798800607430`、
+    `version=1.2.1` 及正确 APK/release URL；关于页真实显示“发现新版本 1.2.1 · 点击下载更新”。
+  * 同一进程 PID 8105，HOME 后重新打开（HOT，>60s）缓存 checked_at 从
+    `1798800683001` 更新到 `1798800766191`，验证 onResume 刷新，不依赖进程重启。
+  * 最后安装本分支本地修复版（versionCode32/versionName1.2.1、distribution-mode、无Debug
+    徽标）；当前已是最新，缓存移除 version/apk_url/release_url，关于页不再显示更新横幅。
+  * 无障碍服务已恢复；没有改 GitHub v1.2.1 的发布资产，也没有为本地修复推进版本。
+
 ## 2027-01-01：v1.2.1 正式发布
 
 - 用户明确授权本轮推送远程并发布 `v1.2.1`，两边同时发行。普通版升级为

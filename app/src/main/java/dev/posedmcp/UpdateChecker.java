@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserFactory;
@@ -17,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.HttpsURLConnection;
@@ -30,8 +32,6 @@ public final class UpdateChecker {
     private static final String RELEASES_PAGE =
             "https://github.com/yunqinglt/PosEdMCP/releases";
     private static final String PREFS = "updater";
-    private static final long CHECK_INTERVAL_SECONDS = 6L * 60L * 60L;
-    private static final long RETRY_SECONDS = 15L * 60L;
     private static final int MAX_RESPONSE_BYTES = 512 * 1024;
 
     public static final class Info {
@@ -52,6 +52,10 @@ public final class UpdateChecker {
 
     private static volatile ScheduledExecutorService executor;
     private static volatile Runnable listener;
+    /** The single scheduled check chain; a foreground refresh replaces its pending deadline. */
+    private static ScheduledFuture<?> nextCheck;
+    /** Last time a check was requested in this process, from elapsedRealtime. */
+    private static long lastRequestElapsed;
 
     private UpdateChecker() {
     }
@@ -60,37 +64,99 @@ public final class UpdateChecker {
         listener = callback;
     }
 
+    /** Clears only this Activity's callback, so an old recreation cannot clear the new one. */
+    public static void clearListener(Runnable callback) {
+        if (callback != null && listener == callback) listener = null;
+    }
+
     /** Starts the background schedule once per main app process. */
     public static synchronized void start(Context context) {
         Context app = context.getApplicationContext();
         if (!app.getPackageName().equals(Application.getProcessName())) return;
-        if (executor != null) return;
-        executor = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "posedmcp-updater");
-            t.setDaemon(true);
-            return t;
-        });
-        Runnable task = new Runnable() {
-            @Override
-            public void run() {
-                boolean ok = false;
-                try {
-                    ok = check(app);
-                } catch (Throwable t) {
-                    Logx.w("update check failed: " + t);
-                }
-                ScheduledExecutorService current = executor;
-                if (current != null && !current.isShutdown()) {
-                    try {
-                        current.schedule(this, ok ? CHECK_INTERVAL_SECONDS : RETRY_SECONDS,
-                                TimeUnit.SECONDS);
-                    } catch (Throwable ignored) {
-                        // Shutting down.
-                    }
-                }
+        synchronized (UpdateChecker.class) {
+            if (executor == null) {
+                executor = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "posedmcp-updater");
+                    t.setDaemon(true);
+                    return t;
+                });
+            } else {
+                return;
             }
-        };
-        executor.schedule(task, 0L, TimeUnit.SECONDS);
+            lastRequestElapsed = SystemClock.elapsedRealtime();
+            scheduleNextLocked(app, 0L);
+        }
+    }
+
+    /**
+     * Checks again when the UI comes back to the foreground.
+     *
+     * <p>A successful check used to suppress every future attempt for six hours,
+     * even across a new process or a new Activity. A release published one
+     * minute after the previous check therefore stayed invisible until the
+     * stale timer expired. The schedule belongs to the process; resuming the
+     * visible app is a fresh user request for the current answer.
+     *
+     * <p>The one-minute in-process gap keeps repeated dialogs/theme recreations
+     * from hammering the feed. It deliberately does not consult the persisted
+     * {@code attempt_at}: that timestamp only describes the last attempt and
+     * must never turn an app launch into a silent no-op.
+     */
+    public static void refresh(Context context) {
+        Context app = context.getApplicationContext();
+        if (app == null || !app.getPackageName().equals(Application.getProcessName())) return;
+        synchronized (UpdateChecker.class) {
+            long now = SystemClock.elapsedRealtime();
+            if (!UpdateCadence.shouldRefreshForeground(now, lastRequestElapsed)) {
+                return;
+            }
+            if (executor == null) {
+                executor = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "posedmcp-updater");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            lastRequestElapsed = now;
+            scheduleNextLocked(app, 0L);
+        }
+    }
+
+    /** Caller holds the UpdateChecker.class lock. */
+    private static void scheduleNextLocked(Context app, long delayMs) {
+        if (nextCheck != null) nextCheck.cancel(false);
+        try {
+            nextCheck = executor.schedule(() -> runCheck(app, delayMs), delayMs, TimeUnit.MILLISECONDS);
+        } catch (Throwable ignored) {
+            // Process is going away.
+        }
+    }
+
+    private static void runCheck(Context app, long scheduledDelayMs) {
+        if (scheduledDelayMs > 0L) {
+            synchronized (UpdateChecker.class) {
+                lastRequestElapsed = SystemClock.elapsedRealtime();
+            }
+        }
+        boolean ok = false;
+        try {
+            ok = check(app);
+        } catch (Throwable t) {
+            Logx.w("update check failed: " + t);
+        }
+        if (ok) {
+            Runnable callback = listener;
+            if (callback != null) {
+                new Handler(Looper.getMainLooper()).post(callback);
+            }
+        }
+        synchronized (UpdateChecker.class) {
+            nextCheck = null;
+            ScheduledExecutorService current = executor;
+            if (current != null && !current.isShutdown()) {
+                scheduleNextLocked(app, UpdateCadence.nextCheckDelayMs(ok));
+            }
+        }
     }
 
     /** Cached result for this edition, or null when it has not been checked. */
@@ -117,9 +183,6 @@ public final class UpdateChecker {
             sp.edit().clear().putString("edition", currentEdition).apply();
         }
         long now = System.currentTimeMillis();
-        if (now - sp.getLong("attempt_at", 0L) < TimeUnit.SECONDS.toMillis(CHECK_INTERVAL_SECONDS)) {
-            return true;
-        }
         boolean rootless = context.getResources().getBoolean(R.bool.rootless_build);
         Info found = fetch(rootless, currentVersion(context));
         SharedPreferences.Editor edit = sp.edit()
@@ -134,10 +197,6 @@ public final class UpdateChecker {
             edit.remove("version").remove("apk_url").remove("release_url");
         }
         edit.apply();
-        Runnable callback = listener;
-        if (callback != null) {
-            new Handler(Looper.getMainLooper()).post(callback);
-        }
         return true;
     }
 
