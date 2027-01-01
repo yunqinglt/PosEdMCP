@@ -46,6 +46,23 @@
   耗时 `durationUs`、该进程内序号 `ordinal`；`hook_records` 同时给出不受内存环形缓冲
   上限影响的累计 `totalRecords`。序号/计数按进程生命周期统计，重启后会从新进程重新开始。
 
+## 更新横幅刷新修复
+
+- 修复关于页不提示新版本：此前把持久化的上次成功检查时间当 6 小时硬冷却，发布在检查
+  之后发生时应用重新打开仍直接返回，不联网也不重绘；同一进程重新打开 Activity 也不
+  触发检查，监听器注册还可能晚于首次后台检查。
+- `UpdateChecker` 改为每进程单调度链；进程启动立即检查，`MainActivity.onResume` 在
+  60 秒内存防抖后请求刷新，不再用持久化 `attempt_at` 抑制应用启动。成功检查才通知
+  主线程并排 6 小时，失败 15 分钟重试；前台刷新替换待执行定时任务。
+- Android17 真机用旧 `1.2.0 / code31` 与旧故障缓存复测：启动后立即写入
+  `version=1.2.1` 和 APK/release URL，关于页实际显示“发现新版本 1.2.1 · 点击下载更新”。
+  同一 PID 经 HOME 再打开后 `checked_at` 从 `1798800683001` 更新到
+  `1798800766191`。安装含修复的当前版本后横幅正确消失。
+- 新增 `UpdateCadence` 纯时间策略及 `UpdateCadenceRegression`，覆盖 60 秒防抖、6 小时
+  成功间隔和 15 分钟失败重试；hooks 回归全部通过。两分支同步此修复。
+- 本 Release 的 `v1.2.1` 标签和资产已重新构建覆盖早期 1.2.1 构建；版本号仍为
+  `versionCode=32 / versionName=1.2.1`，不另增版本。
+
 ## 验证
 
 - `:app:assembleDebug`、distribution 构建和 `:app:lintDebug` 通过；lint **0 errors**，
@@ -60,11 +77,12 @@
   3 条测试记录，没有清空用户历史。
 - Android 16 / x86_64 模拟器（去原生库的 distribution-mode 测试构建）：写入隔离记录后
   同页显示 Hook/Error/Counter；清除确认后显示 0 条，持久文件为 0 字节。
-- 正式分发 `dist/PosEdMCP-1.2.1.apk`：22,863,865 字节，`versionCode=32`，
+- 重新构建的正式分发 `dist/PosEdMCP-1.2.1.apk`：22,863,865 字节，`versionCode=32`，
   `versionName=1.2.1`，Android Debug 证书 SHA-256 指纹
   `a91bdefe3ae18fb0db4d93494d9cd04e9923eaaf5c781ac5b816897248028a71`，仅 arm64-v8a；
-  SHA-256 `706C2CDC15EADC8572F1EFB13EB44094022DE9358C5EDF33A037A6667A0EBE67`。
-  发布包与本地构建输出逐字节一致；guard 模块仍为 1.0，ZIP SHA-256
+  SHA-256 `838674C11A8D7283F64BE74D1D31BA81B61E6443C7E140C1DA1AB0E6B6312CF2`。
+  DEX 中核对包含 `UpdateCadence`/`shouldRefreshForeground` 更新修复。
+ 发布包与本地构建输出逐字节一致；guard 模块仍为 1.0，ZIP SHA-256
   `C27740D67CE2E0E405C0F53C88BE105462C89B9D0A6CAF1B11914EFE87312BA6`。
 
 本版本未改 Rootless/libsu 后端；两边非 Root 专属功能已同步。只发布 `master` 的普通版为

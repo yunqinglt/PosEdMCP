@@ -2,6 +2,25 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：覆盖发布 v1.2.1（纳入更新横幅修复）
+
+- 用户明确要求推送提交并覆盖发布当前的 v1.2.1。普通版 `master` 从 release 提交
+  `3f87fb5` 前进到修复提交 `4060378`；Rootless 从 `afa97d6` 前进到 `ca045e9`。
+  保留 versionCode32 / 1.2.1 与 1.2.1-rootless，不升到新版本号，因为这是同一版本覆盖发布。
+- 重新用 `tools/release.sh` 构建并替换两份资产；DEX 中确认存在 `UpdateCadence` /
+  `shouldRefreshForeground`。新普通版 APK 22,863,865 字节，SHA-256
+  `838674C11A8D7283F64BE74D1D31BA81B61E6443C7E140C1DA1AB0E6B6312CF2`；
+  新 Rootless APK 23,122,235 字节，SHA-256
+  `A444D7B9AB6BABD19D0092DBD9A67CF83E68C2DF055D1AE4DFE7FFE232652429`。
+  两者仍 code32、仅 arm64-v8a、Android Debug 证书指纹
+  `a91bdefe3ae18fb0db4d93494d9cd04e9923eaaf5c781ac5b816897248028a71`。
+  guard 不变：1.0，SHA-256 `C27740D67CE2E0E405C0F53C88BE105462C89B9D0A6CAF1B11914EFE87312BA6`。
+- 两分支 `RELEASE_1.2.1.md` 均已更新新哈希与横幅修复说明；旧提交/资产由新提交/同标签
+  覆盖。随后推送分支、把已存在的两个 annotated tag 移到各自新 HEAD（用 lease 保护），
+  `gh release upload --clobber` 更新资产及说明，重新下载复算哈希，普通版维持 Latest。
+- 本轮发布时 `adb devices` 未列出手机，故未把这次重新打包的正式资产重新安装到手机；
+  上一轮手机保留的是同源本地修复版 1.2.1/code32，功能代码相同。未请求重装不重连设备。
+
 ## 2027-01-01：修复关于页不提示更新版本
 
 - 用户故意离线以验证 1.2.1 发布的更新横幅，重新打开关于页仍无提示。真机
