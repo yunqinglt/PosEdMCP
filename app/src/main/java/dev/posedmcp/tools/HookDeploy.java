@@ -269,6 +269,20 @@ public final class HookDeploy {
     /** Sends one hook to a process using the original per-hook bridge ops. */
     private static void push(BridgeServer bridge, String peerKey, SavedHook hook,
             String moduleApk) throws IOException {
+        if (SavedHook.BODY_COUNTER.equals(hook.body)) {
+            JSONObject args;
+            try {
+                args = new JSONObject(hook.spec);
+            } catch (Throwable t) {
+                throw new IOException("this counter's stored specification cannot be read back: "
+                        + t, t);
+            }
+            JSONObject result = bridge.request(peerKey, "hook_counter", args, TIMEOUT_MS);
+            if (!result.optBoolean("hooked", false)) {
+                throw new IOException("the counter was not installed");
+            }
+            return;
+        }
         if (SavedHook.BODY_LUA.equals(hook.body)) {
             JSONObject args = new JSONObject();
             try {

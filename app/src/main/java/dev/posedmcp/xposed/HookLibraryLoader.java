@@ -51,6 +51,16 @@ final class HookLibraryLoader {
 
     private static void installOne(String packageName, ClassLoader loader, Context context,
             JSONObject hook) throws Exception {
+        if (SavedHook.BODY_COUNTER.equals(hook.optString("body", SavedHook.BODY_RULE))) {
+            JSONObject spec = new JSONObject(hook.optString("spec", "{}"));
+            HookRegistry.installCounter(
+                    spec.optString("class", hook.optString("className", "")),
+                    spec.optString("method", hook.optString("methodName", "")),
+                    spec.optString("params", hook.optString("params", "")),
+                    spec.optInt("max_records", 200),
+                    loader);
+            return;
+        }
         if (SavedHook.BODY_LUA.equals(hook.optString("body", SavedHook.BODY_RULE))) {
             JSONObject result = LuaRuntime.exec(packageName, loader, context,
                     hook.optString("source", ""), LuaRuntime.DEFAULT_MAX_INSTRUCTIONS,

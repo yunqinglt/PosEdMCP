@@ -267,7 +267,7 @@ public final class McpService extends Service {
             // Hook records are kept apart from the event feed and on disk: they
             // are produced by processes that may be gone before anyone reads
             // them, and this app is one of them.
-            hookRecords = new HookRecordStore(this);
+            hookRecords = HookRecordStore.of(this);
             // Probe snapshots are captured at freeze time and read by
             // probe_state; they outlive both the frozen process and this one.
             ProbeStore.install(this);

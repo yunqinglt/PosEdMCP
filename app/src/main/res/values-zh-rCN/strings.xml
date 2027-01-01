@@ -173,9 +173,6 @@
     </plurals>
     <string name="hooks_enabled_count">已启用 %1$d/%2$d</string>
     <string name="action_source">源码</string>
-    <string name="action_native_details">详情</string>
-    <string name="hook_layer_native">Native</string>
-    <string name="native_hook_details_intro">Native 钩子由二进制目标或地址范围描述。这里显示的是 Deploy/ELF 详情；它没有可以展示的源码文本。</string>
     <string name="native_hook_no_source">没有保存源码描述。</string>
     <string name="section_native_injections">动态库加载</string>
     <string name="native_injections_intro">这些库是在确认后加载进作用域进程的。它们是历史记录，不是持久钩子：进程结束时加载随之消失，不能从此页撤销。</string>
@@ -358,4 +355,53 @@
     <string name="import_all_skipped">没有新增条目：所有条目都已存在。</string>
     <string name="dialog_delete_selected_title">删除选中的 %1$d 项？</string>
     <string name="dialog_delete_selected_body">这会把它们从本机的库中移除。</string>
+
+    <!-- 重构的钩子条目与只读 Counter 计数器 -->
+    <string name="hook_type_rule">规则</string>
+    <string name="hook_type_lua">Lua</string>
+    <string name="hook_type_counter">计数器</string>
+    <string name="hook_type_native">原生</string>
+    <string name="hook_source_rule">保存的钩子规则（JSON）。重新应用时与这里显示的内容完全一致。</string>
+    <string name="hook_source_counter">只读计数器定义。只计数调用，不会改写行为。</string>
+    <string name="hook_source_native">这个钩子保存的原生钩子详情。</string>
+
+    <!-- 日志页 -->
+    <string name="logs_title">日志</string>
+    <string name="logs_open">打开日志</string>
+    <string name="logs_search_hint">搜索日志</string>
+    <string name="logs_clear_search">清空搜索</string>
+    <string name="logs_clear_all">清除所有日志</string>
+    <string name="logs_filter">筛选日志</string>
+    <string name="logs_date_all">全部日期</string>
+    <string name="logs_date_title">选择日期</string>
+    <string name="logs_date_clear">清除日期</string>
+    <string name="logs_summary">显示 %1$d 条，共 %2$d 条记录</string>
+    <string name="logs_empty_title">还没有日志</string>
+    <string name="logs_empty_body">作用域应用的方法被调用时，计数器和钩子记录会显示在这里。</string>
+    <string name="logs_no_matches">没有符合当前搜索和筛选条件的记录。</string>
+    <string name="logs_filter_title">显示日志</string>
+    <string name="logs_filter_all">全部</string>
+    <string name="logs_filter_counter">仅计数器</string>
+    <string name="logs_filter_hook">仅其他钩子</string>
+    <string name="logs_filter_error">仅错误</string>
+    <string name="logs_filter_active">筛选：%1$s</string>
+    <string name="logs_clear_title">清除所有日志？</string>
+    <string name="logs_clear_body">这会清除本机保存的钩子和计数器记录。仍在运行的钩子不受影响，新的调用会继续被记录。</string>
+    <string name="logs_cleared">日志已清除</string>
+    <string name="logs_detail_title">%1$s · %2$s</string>
+    <string name="logs_type_hook">钩子</string>
+    <string name="logs_type_error">错误</string>
+    <string name="logs_kind">类型</string>
+    <string name="logs_target">目标</string>
+    <string name="logs_time">时间</string>
+    <string name="logs_args">参数</string>
+    <string name="logs_result">返回值</string>
+    <string name="logs_threw">异常</string>
+    <string name="logs_body_error">钩子错误</string>
+    <string name="logs_duration">耗时</string>
+    <string name="logs_source">进程</string>
+    <string name="logs_thread">线程</string>
+    <string name="logs_ordinal">第 %1$d 次调用</string>
+    <string name="logs_altered">这个观察钩子同时改写了本次调用。</string>
+    <string name="logs_raw">原始记录</string>
 </resources>

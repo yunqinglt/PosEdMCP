@@ -248,7 +248,8 @@ public final class ShareCodec {
                     if (!SavedHook.LAYER_DEX.equals(layer) && !SavedHook.LAYER_NATIVE.equals(layer)) {
                         throw new IllegalArgumentException("unknown hook layer: " + layer);
                     }
-                    if (!SavedHook.BODY_RULE.equals(body) && !SavedHook.BODY_LUA.equals(body)) {
+                    if (!SavedHook.BODY_RULE.equals(body) && !SavedHook.BODY_LUA.equals(body)
+                            && !SavedHook.BODY_COUNTER.equals(body)) {
                         throw new IllegalArgumentException("unknown hook body: " + body);
                     }
                     if (effect.length() > 2000) throw new IllegalArgumentException("effect is too long");

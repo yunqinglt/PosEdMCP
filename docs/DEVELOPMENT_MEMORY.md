@@ -1,6 +1,20 @@
 # PosEdMCP 开发记忆
 
-更新：2026-12-30。用户长期使用反馈，后续开发需延续。
+更新：2027-01-01。用户长期使用反馈，后续开发需延续。
+
+## 2027-01-01：Rootless 同步钩子卡片、选择动画、日志页与 Counter
+
+- 按用户新的双分支约定，将 master `dd173a8` 的同一功能移植到 Rootless：钩子卡片
+  M3 Expressive 三段布局、选择模式本地勾选与越界回弹动画、关于页日志 FAB 与
+  `LogActivity`、只读 `hook_counter` / `body=counter` 与日志页统一显示。
+- Rootless 原有 libsu 后端、权限健康、Rootless 标签和无障碍功能均保留；本轮没有
+  root 专属改动。版本暂不为本地提交推进，只有获准推送并发布时才更新版本与发行包。
+- Rootless Debug 构建与 lint（0 errors，81 warnings）通过；`run-hooks.ps1` 含只读
+  Counter 回归通过；`run-runtime.ps1` 276 项通过。Android16 x86_64 模拟器的
+  distribution=true 去原生库构建显示 `Rootless` 标签、无 Debug 标签；关于页
+  “Open logs” FAB 正常打开日志页（Logs 标题、清除/筛选/搜索/日期控件可见）。
+- 版本仍为 `1.2.0-rootless / versionCode 31`，未推进版本、未推送、未发布。下一轮
+  获准推送发布时按约定同时发行普通版与 Rootless。
 
 ## 2026-12-30：v1.2.0-rootless 同步与模拟器发布
 

@@ -168,9 +168,6 @@
     </plurals>
     <string name="hooks_enabled_count">%1$d/%2$d enabled</string>
     <string name="action_source">Source</string>
-    <string name="action_native_details">Details</string>
-    <string name="hook_layer_native">NATIVE</string>
-    <string name="native_hook_details_intro">Native hooks are described by binary targets or address ranges. Deploy/ELF data is shown as details; there is no source text to display.</string>
     <string name="native_hook_no_source">No source description was stored.</string>
     <string name="section_native_injections">NATIVE LOADS</string>
     <string name="native_injections_intro">Libraries loaded into a scoped process after confirmation. These entries are history, not persistent hooks: the load ends with that process and cannot be undone from this page.</string>
@@ -353,4 +350,53 @@ Once it is on, it can be paused here at any time but not deleted - and the rescu
     <string name="import_all_skipped">Nothing was added: every item already exists.</string>
     <string name="dialog_delete_selected_title">Delete %1$d selected item(s)?</string>
     <string name="dialog_delete_selected_body">This removes them from the library on this device.</string>
+
+    <!-- Redesigned hook cards and read-only Counters -->
+    <string name="hook_type_rule">Rule</string>
+    <string name="hook_type_lua">Lua</string>
+    <string name="hook_type_counter">Counter</string>
+    <string name="hook_type_native">Native</string>
+    <string name="hook_source_rule">Stored hook rule (JSON). It is re-applied exactly as shown.</string>
+    <string name="hook_source_counter">Read-only Counter definition. It counts calls and never rewrites behaviour.</string>
+    <string name="hook_source_native">Native hook details stored with this hook.</string>
+
+    <!-- Logs page -->
+    <string name="logs_title">Logs</string>
+    <string name="logs_open">Open logs</string>
+    <string name="logs_search_hint">Search logs</string>
+    <string name="logs_clear_search">Clear search</string>
+    <string name="logs_clear_all">Clear all logs</string>
+    <string name="logs_filter">Filter logs</string>
+    <string name="logs_date_all">All dates</string>
+    <string name="logs_date_title">Choose a date</string>
+    <string name="logs_date_clear">Clear date</string>
+    <string name="logs_summary">Showing %1$d of %2$d records</string>
+    <string name="logs_empty_title">No logs yet</string>
+    <string name="logs_empty_body">Counter and hook records appear here when a scoped method runs.</string>
+    <string name="logs_no_matches">No records match the current search and filters.</string>
+    <string name="logs_filter_title">Show logs</string>
+    <string name="logs_filter_all">Everything</string>
+    <string name="logs_filter_counter">Counters only</string>
+    <string name="logs_filter_hook">Other hooks only</string>
+    <string name="logs_filter_error">Errors only</string>
+    <string name="logs_filter_active">Filter: %1$s</string>
+    <string name="logs_clear_title">Clear all logs?</string>
+    <string name="logs_clear_body">This removes the stored hook and Counter records from this device. Running hooks keep working, and new calls will be recorded again.</string>
+    <string name="logs_cleared">Logs cleared</string>
+    <string name="logs_detail_title">%1$s · %2$s</string>
+    <string name="logs_type_hook">Hook</string>
+    <string name="logs_type_error">Error</string>
+    <string name="logs_kind">Type</string>
+    <string name="logs_target">Target</string>
+    <string name="logs_time">Time</string>
+    <string name="logs_args">Arguments</string>
+    <string name="logs_result">Result</string>
+    <string name="logs_threw">Exception</string>
+    <string name="logs_body_error">Hook error</string>
+    <string name="logs_duration">Duration</string>
+    <string name="logs_source">Process</string>
+    <string name="logs_thread">Thread</string>
+    <string name="logs_ordinal">Call #%1$d</string>
+    <string name="logs_altered">An observation hook also changed this call.</string>
+    <string name="logs_raw">Record</string>
 </resources>

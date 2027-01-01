@@ -1269,10 +1269,92 @@ public final class ToolRegistry {
                 })
                 .build());
 
+        add(McpTool.of("hook_counter")
+                .title("Count calls to a method without changing it")
+                .description("A read-only Counter hook. It never replaces the return value, rewrites"
+                        + " arguments, changes fields or skips the original method; the app's"
+                        + " behaviour stays exactly the same. Every invocation is counted and"
+                        + " recorded with its trigger time, thread, arguments, return value or"
+                        + " exception, duration and per-process ordinal. The latest records are"
+                        + " returned by hook_records and every record also appears in the app's"
+                        + " Logs page alongside ordinary hook observations."
+                        + " \n\nLike hook_method this is a kept hook: it is automatically re-armed"
+                        + " in every process of the target app and appears on the Hooks page with"
+                        + " type Counter, where the user can switch it off or delete it. It has no"
+                        + " rewriting options by design. Always prompts.")
+                .mutating()
+                .input(props(
+                        "package", McpTool.string("Target package whose method calls to count."
+                                + SYSTEM_PACKAGE_HINT),
+                        "class", McpTool.string("Fully qualified class name, e.g. com.example.Foo"),
+                        "method", McpTool.string("Method name to count"),
+                        "params", McpTool.string("Comma-separated parameter types to pick one"
+                                + " overload, e.g. java.lang.String,int. Omit to count every overload."),
+                        "max_records", McpTool.integer("Keep at most this many recent records per"
+                                + " process in memory, default 200. The running total is not capped."),
+                        "reason", McpTool.string("Why the calls need counting. Shown to the user.")),
+                        "package", "class", "method", "reason")
+                .handler(args -> {
+                    String pkg = require(args, "package");
+                    String className = require(args, "class");
+                    String method = require(args, "method");
+                    String reason = require(args, "reason");
+                    String params = args.optString("params", "");
+                    int maxRecords = args.optInt("max_records", 200);
+
+                    refuseIfSuspended(pkg, true);
+                    requireConfirmation(ConfirmationGate.Kind.PLUGIN,
+                            "Count calls to " + targetName(pkg),
+                            className + "." + method + "(" + params + ")\n"
+                                    + "Records trigger time, arguments, return value or exception,"
+                                    + " duration and process. Behaviour is not changed.\n\n"
+                                    + "This counter is kept. "
+                                    + (SavedHook.isSystem(pkg)
+                                            ? "It is re-armed every time system_server starts."
+                                            : "It is re-armed automatically every time that"
+                                                    + " application starts.")
+                                    + systemTargetWarning(pkg, true),
+                            reason);
+
+                    requirePeer(pkg);
+                    JSONObject call = new JSONObject();
+                    call.put("class", className);
+                    call.put("method", method);
+                    call.put("params", params);
+                    call.put("max_records", maxRecords);
+                    synchronized (HookDeploy.MUTATION_LOCK) {
+                        JSONObject out = summarizeAcrossProcesses(
+                                capabilities.appCallAll(pkg, "hook_counter", call, 30_000L),
+                                "hookedIn", "The counter only counts calls; app behaviour is unchanged.");
+                        SavedHook hook = new SavedHook();
+                        hook.packageName = pkg;
+                        hook.className = className;
+                        hook.methodName = method;
+                        hook.params = params;
+                        hook.body = SavedHook.BODY_COUNTER;
+                        hook.spec = call.toString();
+                        hook.effect = reason;
+                        hook.enabled = true;
+                        HookStore.of(context).save(hook);
+                        // Covers peers that connected between the fan-out and the save,
+                        // and makes the live hooks library-owned for later reconciliation.
+                        HookDeploy.syncAllProcesses(context, bridge, pkg,
+                                context.getApplicationInfo().sourceDir);
+                        out.put("saved", true);
+                        out.put("target", hook.target());
+                        out.put("kind", "counter");
+                        out.put("revision", HookStore.of(context).revision());
+                        return McpTool.json(out);
+                    }
+                })
+                .build());
+
         add(McpTool.of("hook_records")
                 .title("Read recorded calls")
-                .description("Returns what the hooks installed by hook_method have captured,"
-                        + " newest first. Read-only."
+                .description("Returns what the hooks installed by hook_method, hook_lua and"
+                        + " hook_counter have captured, newest first. Counter records carry kind=counter,"
+                        + " ordinal (the per-process call count), durationUs, args, result or threw."
+                        + " Read-only."
                         + "\n\nRecords are kept by this app from the moment they are made, so"
                         + " they cover calls made by processes that have since been killed -"
                         + " which on many devices is a matter of seconds. Asking the process"

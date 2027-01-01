@@ -146,6 +146,12 @@ public final class SystemHooks {
                     args.optInt("max_records", 200),
                     args,
                     LOADER));
+            bridge.registerHandler("hook_counter", args -> HookRegistry.installCounter(
+                    args.optString("class", ""),
+                    args.optString("method", ""),
+                    args.optString("params", ""),
+                    args.optInt("max_records", 200),
+                    LOADER));
             bridge.registerHandler("hook_records", args -> HookRegistry.records(
                     args.optString("subject", ""), args.optInt("limit", 100)));
             bridge.registerHandler("hook_clear", args -> HookRegistry.clear(

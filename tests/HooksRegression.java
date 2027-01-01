@@ -265,10 +265,51 @@ public final class HooksRegression {
         check(HookMirror.revision("[{\"id\":\"old\"}]") == 0L, "legacy list has no revision");
         System.out.println("PASS revisioned bootstrap snapshot filtering");
     }
+    static void counter() throws Throwable {
+        FakeHooks hooks = new FakeHooks();
+        Framework.adoptLibXposed(loader -> hooks, "regression");
+        JSONObject installed = HookRegistry.installCounter("test.Counter", "count", "", 2,
+                HooksRegression.class.getClassLoader());
+        check(installed.optBoolean("hooked") && "counter".equals(installed.optString("kind")),
+                "Counter installs as its own read-only kind");
+        check("counter".equals(HookRegistry.snapshot().get("test.Counter#count")),
+                "Counter effect is labelled without a rule");
+        HookApi.Callback callback = hooks.byName.get("test.Counter#count");
+        check(callback != null, "Counter hook has a framework callback");
+        for (int i = 0; i < 5; i++) {
+            Param param = new Param("input-" + i);
+            callback.before(param);
+            check(param.value == null, "Counter must not rewrite arguments or skip the original");
+            param.value = "return-" + i;
+            callback.after(param);
+            check(("return-" + i).equals(param.value), "Counter must not rewrite the return value");
+        }
+        JSONObject result = HookRegistry.records("test.Counter", 100);
+        JSONObject summary = result.getJSONArray("hooks").getJSONObject(0);
+        JSONArray records = result.getJSONArray("records");
+        check("counter".equals(summary.getString("kind")) && summary.getLong("totalRecords") == 5L
+                        && summary.getInt("recordCount") == 2,
+                "Counter keeps an uncapped count while its detail ring stays bounded");
+        check(records.length() == 2 && records.getJSONObject(0).getLong("ordinal") == 5L
+                        && records.getJSONObject(1).getLong("ordinal") == 4L,
+                "Counter records carry monotonic call ordinals");
+        JSONObject newest = records.getJSONObject(0);
+        check("counter".equals(newest.getString("kind"))
+                        && newest.getLong("ts") > 0L && newest.getLong("durationUs") >= 0L
+                        && newest.getJSONArray("args").getString(0).contains("input-4")
+                        && "\"return-4\"".equals(newest.getString("result"))
+                        && !newest.optBoolean("altered", false),
+                "Counter records include time, arguments, result, duration and no alteration: "
+                        + newest);
+        HookRegistry.clear("test.Counter");
+        check(hooks.callbacks.isEmpty() && HookRegistry.snapshot().isEmpty(), "Counter cleanup");
+        System.out.println("PASS read-only Counter counts, duration, arguments and return values");
+    }
     public static void main(String[] args) throws Throwable {
         registry();
         library();
         mirror();
+        counter();
         bypass();
         lua(Path.of("app/src/main/assets/special/deploy-athena.lua"),false,"dev.deploy");
         lua(Path.of("app/src/main/assets/special/deploy-powerkeeper.lua"),true,"dev.deploy");
