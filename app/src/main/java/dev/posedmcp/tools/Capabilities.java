@@ -181,10 +181,19 @@ public final class Capabilities {
 
     public JSONObject appCall(String pkg, String op, JSONObject args, long timeoutMs)
             throws IOException {
+        return appCallRouted(pkg, "", op, args, timeoutMs).result;
+    }
+
+    /**
+     * Like {@link #appCall}, with an optional exact process selector. The
+     * returned wrapper also names the peer used when no selector was supplied.
+     */
+    public BridgeServer.Routed appCallRouted(String pkg, String process, String op,
+            JSONObject args, long timeoutMs) throws IOException {
         if (bridge == null) {
             throw new IOException("bridge is not running");
         }
-        return bridge.requestAnyProcess(pkg, op, args, timeoutMs);
+        return bridge.requestRouted(pkg, process, op, args, timeoutMs);
     }
 
     /** Every process of a package, for state that is per-process such as hooks. */

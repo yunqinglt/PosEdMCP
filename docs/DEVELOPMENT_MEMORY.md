@@ -2,6 +2,15 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：Rootless 补齐 lua_exec / lua_clean_exec 指定进程
+
+- 用户在本轮补充长期约定：没有 Root 专属差异的功能默认同时改 master 与 rootless；
+  版本号只在获准推送并发布时推进；发布时默认同时发行普通版和 Rootless。
+- 按此约定回填上一轮只在 master 提交的 `4f0c146`：`PeerSelection`、`Routed`、
+  `lua_exec` / `lua_clean_exec` 可选 `process`（别名 `peer`）精确进程选择及
+  `PeerSelectionRegression` 44 项断言全部同步，Rootless 原有 libsu/权限代码保留。
+  仅为本地移植，不改版本、不推送、不发布。
+
 ## 2027-01-01：Rootless 同步钩子卡片、选择动画、日志页与 Counter
 
 - 按用户新的双分支约定，将 master `dd173a8` 的同一功能移植到 Rootless：钩子卡片

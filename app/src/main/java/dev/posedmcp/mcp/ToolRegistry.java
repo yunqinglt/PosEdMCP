@@ -33,6 +33,7 @@ import dev.posedmcp.dex.ApkInfo;
 import dev.posedmcp.dex.DexClient;
 import dev.posedmcp.deploy.DeployClient;
 import dev.posedmcp.ipc.BridgeServer;
+import dev.posedmcp.ipc.PeerSelection;
 import dev.posedmcp.root.AuditNotifier;
 import dev.posedmcp.root.ConfirmationGate;
 import dev.posedmcp.root.ProcessProbe;
@@ -997,7 +998,13 @@ public final class ToolRegistry {
                         + " empty list when it cannot read a directory, so an empty list means the"
                         + " directory really is empty - it is not evidence that data is missing."
                         + " \n\nThe script is stopped if it runs past its instruction budget, so"
-                        + " it cannot hang the target app. Always prompts.")
+                        + " it cannot hang the target app. Always prompts."
+                        + " \n\nA scoped app can have several injected processes. Set `process` to"
+                        + " an exact key from module_status.bridgePeers (or just its numeric PID)"
+                        + " to choose the one that runs the script. With process set, a missing"
+                        + " or inaccessible peer is an error and never falls back to a sibling."
+                        + " If omitted, the old any-peer routing is kept and the result's"
+                        + " `process` field reports the peer that actually ran it.")
                 .mutating()
                 .input(props(
                         "package", McpTool.string("Target package whose process runs the script"),
@@ -1005,6 +1012,13 @@ public final class ToolRegistry {
                                 + " reported back."),
                         "max_instructions", McpTool.integer("Instruction budget, default "
                                 + LuaRuntime.DEFAULT_MAX_INSTRUCTIONS),
+                        "process", McpTool.string("Optional exact bridge peer from"
+                                + " module_status.bridgePeers, e.g. app:com.example:1234, or just"
+                                + " the numeric PID 1234; use system for the framework peer."
+                                + " Selects the process that runs the script. Without it an"
+                                + " arbitrary connected peer is used, as before."),
+                        "peer", McpTool.string("Alias for process (the exact bridge peer key"
+                                + " already used by other targeted tools)."),
                         "reason", McpTool.string("What the script does and why. Shown to the"
                                 + " user.")),
                         "package", "source", "reason")
@@ -1012,14 +1026,17 @@ public final class ToolRegistry {
                     String pkg = require(args, "package");
                     String source = require(args, "source");
                     String reason = require(args, "reason");
+                    String process = resolveScriptProcess(pkg, requestedProcess(args));
 
                     requireConfirmation(ConfirmationGate.Kind.PLUGIN,
-                            "Run a script inside " + pkg,
+                            "Run a script inside " + pkg
+                                    + (process.isEmpty() ? "" : ", process " + process),
                             forPrompt(source),
                             reason);
 
                     return McpTool.json(runScript(pkg, source,
-                            args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS)));
+                            args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS),
+                            process));
                 })
                 .build());
 
@@ -1034,7 +1051,12 @@ public final class ToolRegistry {
                         + " state that an earlier hook already changed, and it cannot bypass hooks"
                         + " installed by another framework or module. Use it when an observing or"
                         + " rewriting hook is standing between the script and the real data."
-                        + " Always prompts.")
+                        + " Always prompts."
+                        + " \n\nLike lua_exec, accepts an optional exact `process` from"
+                        + " module_status.bridgePeers (or its numeric PID). Use it when the"
+                        + " script must run in a particular process; a missing selected peer is"
+                        + " an error, not a reason to run in a sibling. The result names the"
+                        + " process that executed it in `process`.")
                 .mutating()
                 .input(props(
                         "package", McpTool.string("Target package whose process runs the script"),
@@ -1042,6 +1064,13 @@ public final class ToolRegistry {
                                 + " reported back."),
                         "max_instructions", McpTool.integer("Instruction budget, default "
                                 + LuaRuntime.DEFAULT_MAX_INSTRUCTIONS),
+                        "process", McpTool.string("Optional exact bridge peer from"
+                                + " module_status.bridgePeers, e.g. app:com.example:1234, or just"
+                                + " the numeric PID 1234; use system for the framework peer."
+                                + " Selects the process that runs the script. Without it an"
+                                + " arbitrary connected peer is used, as before."),
+                        "peer", McpTool.string("Alias for process (the exact bridge peer key"
+                                + " already used by other targeted tools)."),
                         "reason", McpTool.string("What the script does and why. Shown to the"
                                 + " user.")),
                         "package", "source", "reason")
@@ -1049,14 +1078,17 @@ public final class ToolRegistry {
                     String pkg = require(args, "package");
                     String source = require(args, "source");
                     String reason = require(args, "reason");
+                    String process = resolveScriptProcess(pkg, requestedProcess(args));
 
                     requireConfirmation(ConfirmationGate.Kind.PLUGIN,
-                            "Run a script without hooks inside " + pkg,
+                            "Run a script without hooks inside " + pkg
+                                    + (process.isEmpty() ? "" : ", process " + process),
                             forPrompt(source),
                             reason);
 
                     return McpTool.json(runCleanScript(pkg, source,
-                            args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS)));
+                            args.optLong("max_instructions", LuaRuntime.DEFAULT_MAX_INSTRUCTIONS),
+                            process));
                 })
                 .build());
 
@@ -1929,6 +1961,33 @@ public final class ToolRegistry {
     // Helpers
     // =====================================================================
 
+    /** Reads the optional target-process selector, accepting the peer-key alias. */
+    private static String requestedProcess(JSONObject args) throws McpTool.ToolError {
+        String process = args.optString("process", "").trim();
+        String peer = args.optString("peer", "").trim();
+        if (!process.isEmpty() && !peer.isEmpty() && !process.equals(peer)) {
+            throw new McpTool.ToolError("pass only one of process and peer; they name the same"
+                    + " target and currently disagree ('" + process + "' vs '" + peer + "').");
+        }
+        return process.isEmpty() ? peer : process;
+    }
+
+    /**
+     * Validates an explicitly chosen process before asking the user to approve
+     * running the script. Empty means the backward-compatible any-peer route.
+     */
+    private String resolveScriptProcess(String pkg, String requested) throws McpTool.ToolError {
+        requirePeer(pkg);
+        if (requested == null || requested.trim().isEmpty()) {
+            return "";
+        }
+        try {
+            return PeerSelection.resolve(pkg, requested, bridge.peerKeys(pkg));
+        } catch (IOException e) {
+            throw new McpTool.ToolError(e.getMessage());
+        }
+    }
+
     /**
      * The call behind {@code lua_exec}, without the prompt.
      *
@@ -1936,6 +1995,12 @@ public final class ToolRegistry {
      * decision themselves, so prompting again would be asking twice.
      */
     public JSONObject runScript(String pkg, String source, long maxInstructions) throws Exception {
+        return runScript(pkg, source, maxInstructions, "");
+    }
+
+    /** As above, targeting an exact peer; an empty process keeps the old any-peer routing. */
+    public JSONObject runScript(String pkg, String source, long maxInstructions, String process)
+            throws Exception {
         requirePeer(pkg);
         JSONObject callArgs = new JSONObject();
         callArgs.put("source", source);
@@ -1943,21 +2008,33 @@ public final class ToolRegistry {
         // Where the module can find its own APK, for loading the native library
         // inside the target process.
         callArgs.put("module_apk", context.getApplicationInfo().sourceDir);
-        JSONObject out = capabilities.appCall(pkg, "lua_exec", callArgs, 30_000L);
+        BridgeServer.Routed routed = capabilities.appCallRouted(
+                pkg, process, "lua_exec", callArgs, 30_000L);
+        JSONObject out = routed.result;
         out.put("package", pkg);
+        out.put("process", routed.process);
         return out;
     }
 
     /** As {@link #runScript}, with the module's hooks bypassed on that thread. */
     public JSONObject runCleanScript(String pkg, String source, long maxInstructions)
             throws Exception {
+        return runCleanScript(pkg, source, maxInstructions, "");
+    }
+
+    /** As above, targeting an exact peer; an empty process keeps old any-peer routing. */
+    public JSONObject runCleanScript(String pkg, String source, long maxInstructions,
+            String process) throws Exception {
         requirePeer(pkg);
         JSONObject callArgs = new JSONObject();
         callArgs.put("source", source);
         callArgs.put("max_instructions", maxInstructions);
         callArgs.put("module_apk", context.getApplicationInfo().sourceDir);
-        JSONObject out = capabilities.appCall(pkg, "lua_clean_exec", callArgs, 30_000L);
+        BridgeServer.Routed routed = capabilities.appCallRouted(
+                pkg, process, "lua_clean_exec", callArgs, 30_000L);
+        JSONObject out = routed.result;
         out.put("package", pkg);
+        out.put("process", routed.process);
         out.put("hooksBypassed", true);
         return out;
     }

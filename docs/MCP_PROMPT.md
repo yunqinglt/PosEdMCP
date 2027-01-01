@@ -56,9 +56,10 @@ DEX、Lua 等能力不因此失效；不要把辅助应用缺失当成整个服�
 - `plugin_load` / `plugin_invoke` — 往目标应用进程里注入并调用代码。
 - `deploy_load_native` — 经 Deploy 校验快照后向**指定的一个作用域进程**加载 native 库，
   使用插件确认策略。构造函数会执行；完整约束和流程见下方 ELF/native 工作流。
-- `lua_exec` — 在目标应用进程里跑一段 **Lua 脚本**（用于逻辑，不需要编译）。
+- `lua_exec` — 在目标应用进程里跑一段 **Lua 脚本**（用于逻辑，不需要编译）。多进程应用
+  用可选 `process` 指定从 `module_status.bridgePeers` 选中的精确在线进程。
 - `lua_clean_exec` — 同上，但脚本执行期间**旁路本模块已装的所有钩子**；脚本调用被挂钩的方法时
-  看到原始实现，也不产生记录。用于已有钩子正在改写你要看的数据时。
+  看到原始实现，也不产生记录。用于已有钩子正在改写你要看的数据时；同样支持 `process`。
 - `hook_lua` — 注册一个**持久的** Lua 钩子（脚本里 `app.hook{...}`）。
 
 ## 静态分析与文件产物（不执行目标代码，不弹窗）
@@ -163,6 +164,14 @@ DEX、Lua 等能力不因此失效；不要把辅助应用缺失当成整个服�
 - `lua_exec` — 在目标进程里跑一段 Lua，用的是该应用的 ClassLoader 与权限。
   **这是「逻辑」那一格**：循环、条件、拼字符串、连着调好几个 API——`invoke_method`
   只能表达一次调用，这些它表达不了。
+  - **多进程应用要指定 `process`**：值用 `module_status.bridgePeers` 里在线的精确 key，
+    如 `app:com.tencent.mm:27373`，或该应用进程的纯数字 PID 字符串（如 `"27373"`）；
+    `peer` 是同一个选择器的别名。选中后请求只发给该进程，它不在线、PID 已变化或属于
+    其它包都会直接报错并列出当前在线进程，**不会回退到兄弟进程**。`android` 的框架进程
+    用 `process="system"`。
+  - 结果里的 `process` 是**实际执行**的精确 peer key；省略 `process` 时保持旧的
+    any-peer 兼容路由，但结果仍会回报实际落到的进程，便于核对。脚本若必须操作主进程，
+    不要依赖省略后的自动选择，应从 `module_status`/进程列表确认 PID 后显式传入。
   - **不需要编译，也不需要注入 DEX**：解释器随本模块一起已经在目标进程里了。
   - 脚本里有全局表 `app`：`name()`、`uid()`、`context()`、`class("com.x.Y")`、
     `new()`、`call(目标, "方法", ...)`、`get/set(目标, "字段")`、`methods()`、
@@ -205,7 +214,8 @@ DEX、Lua 等能力不因此失效；不要把辅助应用缺失当成整个服�
 - `lua_clean_exec` — 同样的解释器与权限，但脚本运行期间**线程级旁路本模块已装的所有钩子**：
   被挂钩的方法在脚本里按原始实现执行，不记录，也不改写返回值/参数。旁路只作用于脚本所在线程，
   不撤销钩子已经改变过的状态，也不能绕过其它框架/模块的钩子。已有钩子在改写你要读的数据时用它
-  做对照。脚本的 `app` 表与 `lua_exec` 完全一样。
+  做对照。脚本的 `app` 表与 `lua_exec` 完全一样，并支持同样的可选 `process`（以及别名
+  `peer`）精确选择进程；返回结果也带 `process` 与 `hooksBypassed=true`。
 
 - `script_save` — 把一个脚本存进应用里的「自动化」页（需要 `name`、`package`、`source`、
   `effect`）。**存不等于跑**：只写本应用自己的存储，不改设备上任何东西，所以不弹窗；
@@ -447,6 +457,8 @@ Deploy 分析和注入相关能力，不能把它解释为 PosEdMCP 的提权服
   **不要凭截图猜坐标。** 控件树里带 `center` 的节点是精确的。
 - 想知道用户现在在干什么 → `foreground_app`，或 `events_poll` 看最近的 `foreground.changed`。
 - 想确认某个应用是否已被注入 → `module_status` 的 `bridgePeers`。
+- 要对多进程应用执行 Lua 且需要指定进程 → 从 `bridgePeers` 取精确 key 传给
+  `lua_exec` / `lua_clean_exec` 的 `process`，再核对返回的 `process` 与目标一致。
 
 ## 优先用最窄的工具
 

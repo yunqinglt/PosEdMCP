@@ -14,7 +14,7 @@ try {
     $xposedJar = Get-ChildItem -LiteralPath "$GradleCache/de.robv.android.xposed/api/82" -Recurse -Filter '*.jar' | Select-Object -First 1 -ExpandProperty FullName
     $classpath = "$jsonJar;$luaJar;$xposedJar"
     New-Item -ItemType Directory -Force .tools/test-classes | Out-Null
-    & "$JavaDirectory/bin/javac.exe" -encoding UTF-8 -cp $classpath -d .tools/test-classes tests/HooksRegression.java tests/RevealGeometryRegression.java tests/HookStoreRegression.java tests/hook-stubs/android/content/Context.java tests/hook-stubs/android/content/SharedPreferences.java tests/hook-stubs/dev/posedmcp/ipc/BridgeBootstrap.java tests/hook-stubs/dev/posedmcp/state/HookGuard.java tests/stubs/dev/posedmcp/Logx.java app/src/main/java/dev/posedmcp/plugin/HookApi.java app/src/main/java/dev/posedmcp/xposed/Framework.java app/src/main/java/dev/posedmcp/xposed/XposedHookApi.java app/src/main/java/dev/posedmcp/xposed/HookReentry.java app/src/main/java/dev/posedmcp/xposed/HookRegistry.java app/src/main/java/dev/posedmcp/xposed/HookVisibility.java app/src/main/java/dev/posedmcp/state/SavedHook.java app/src/main/java/dev/posedmcp/state/HookMirror.java app/src/main/java/dev/posedmcp/state/HookStore.java app/src/main/java/dev/posedmcp/RevealGeometry.java
+    & "$JavaDirectory/bin/javac.exe" -encoding UTF-8 -cp $classpath -d .tools/test-classes tests/HooksRegression.java tests/RevealGeometryRegression.java tests/HookStoreRegression.java tests/PeerSelectionRegression.java tests/hook-stubs/android/content/Context.java tests/hook-stubs/android/content/SharedPreferences.java tests/hook-stubs/dev/posedmcp/ipc/BridgeBootstrap.java tests/hook-stubs/dev/posedmcp/state/HookGuard.java tests/stubs/dev/posedmcp/Logx.java app/src/main/java/dev/posedmcp/plugin/HookApi.java app/src/main/java/dev/posedmcp/xposed/Framework.java app/src/main/java/dev/posedmcp/xposed/XposedHookApi.java app/src/main/java/dev/posedmcp/xposed/HookReentry.java app/src/main/java/dev/posedmcp/xposed/HookRegistry.java app/src/main/java/dev/posedmcp/xposed/HookVisibility.java app/src/main/java/dev/posedmcp/state/SavedHook.java app/src/main/java/dev/posedmcp/state/HookMirror.java app/src/main/java/dev/posedmcp/state/HookStore.java app/src/main/java/dev/posedmcp/RevealGeometry.java app/src/main/java/dev/posedmcp/ipc/PeerSelection.java
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
     & "$JavaDirectory/bin/java.exe" -cp ".tools/test-classes;$classpath" dev.posedmcp.xposed.HooksRegression
     if ($LASTEXITCODE -ne 0) { throw 'Regression failed' }
@@ -22,4 +22,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Reveal geometry regression failed' }
     & "$JavaDirectory/bin/java.exe" -cp ".tools/test-classes;$classpath" dev.posedmcp.state.HookStoreRegression
     if ($LASTEXITCODE -ne 0) { throw 'Hook store regression failed' }
+    & "$JavaDirectory/bin/java.exe" -cp .tools/test-classes dev.posedmcp.ipc.PeerSelectionRegression
+    if ($LASTEXITCODE -ne 0) { throw 'Peer selection regression failed' }
 } finally { Pop-Location }
