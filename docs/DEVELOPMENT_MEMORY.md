@@ -2,6 +2,24 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：v1.2.1 正式发布
+
+- 用户明确授权本轮推送远程并发布 `v1.2.1`，两边同时发行。普通版升级为
+  `versionName=1.2.1 / versionCode=32`，Rootless 为 `1.2.1-rootless / 32`。
+  发布内容为 Lua 目标进程、钩子卡片与选择动画、日志页、只读 Counter。
+- `tools/release.sh` 正式产物：普通版 `dist/PosEdMCP-1.2.1.apk` 22,863,865 字节，
+  SHA-256 `706C2CDC15EADC8572F1EFB13EB44094022DE9358C5EDF33A037A6667A0EBE67`；
+  Rootless 在其工作树 `dist/PosEdMCP-1.2.1-rootless.apk` 22,901,228 字节，
+  SHA-256 `C3D89A8561BE24B63509EA67CDB1BCB196AE8595087BA9BFDD4DE238E9B92FE3`。
+  两者均 code32、仅 arm64-v8a、沿用 Android Debug 证书，dist 拷贝与本分支构建输出一致。
+  guard 仍为 `posedmcp-guard-1.0.zip`，SHA-256
+  `C27740D67CE2E0E405C0F53C88BE105462C89B9D0A6CAF1B11914EFE87312BA6`。
+- 发布说明 [RELEASE_1.2.1.md](RELEASE_1.2.1.md) 记录功能、验证、限制与哈希；本轮发布
+  提交推送两个分支及标签，以 GitHub 下载资产复算哈希，并把普通版重新设为 Latest。
+- 真机/模拟器验证为版本号提升前同源代码：Android17 PLZ110 的临时 Counter 实测、
+  日志页/卡片/选择交互；Android16 x86_64 模拟器清空日志与 Rootless 新页面/标签。
+  正式 APK 做版本、ABI、签名和哈希核对；如手机重新连接则再把正式 1.2.1 覆盖安装确认。
+
 ## 2027-01-01：分支、提交与发布约定更新
 
 - 用户明确：每轮任务完成后可以本地提交并写清楚关键改动，但**没有用户主动要求不得推送远程**。
