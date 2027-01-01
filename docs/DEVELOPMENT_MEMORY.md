@@ -2,6 +2,20 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：v1.2.1-rootless 正式发布
+
+- 用户授权推送并发布 v1.2.1，按双分支约定同时发行两种包。本分支版本为
+  `versionName=1.2.1-rootless / versionCode=32`，内容为 Counter、钩子卡片、选择动画、
+  日志页，以及补入的 Lua 指定目标进程；保留 libsu、Rootless 标签与后端。
+- `tools/release.sh` 正式产物 `dist/PosEdMCP-1.2.1-rootless.apk`：22,901,228 字节，
+  SHA-256 `C3D89A8561BE24B63509EA67CDB1BCB196AE8595087BA9BFDD4DE238E9B92FE3`；
+  仅 arm64-v8a、versionCode32，沿用 Android Debug 签名。dist 与本分支构建输出逐字节一致。
+  guard 仍为 `posedmcp-guard-1.0.zip`，SHA-256
+  `C27740D67CE2E0E405C0F53C88BE105462C89B9D0A6CAF1B11914EFE87312BA6`。
+- 发布说明 [RELEASE_1.2.1.md](RELEASE_1.2.1.md)。主机 hooks/runtime 验证通过，lint
+  0 errors/81 warnings，Rootless x86_64 distribution 模式模拟器已验证标签与新日志入口。
+  获准发布时同时推送普通版和 Rootless，普通版作为 GitHub Latest。
+
 ## 2027-01-01：Rootless 补齐 lua_exec / lua_clean_exec 指定进程
 
 - 用户在本轮补充长期约定：没有 Root 专属差异的功能默认同时改 master 与 rootless；
