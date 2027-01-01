@@ -25,6 +25,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -56,6 +57,7 @@ import com.google.android.material.color.DynamicColors;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton;
+import com.google.android.material.floatingactionbutton.FloatingActionButton;
 import com.google.android.material.imageview.ShapeableImageView;
 import com.google.android.material.listitem.ListItemCardView;
 import com.google.android.material.listitem.ListItemLayout;
@@ -125,6 +127,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout hooksContent;
     private LinearLayout aboutContent;
     private ExtendedFloatingActionButton serviceFab;
+    private FloatingActionButton logsFab;
     private TextView pageTitle;
     private ImageButton importButton;
     private ViewPager2 pager;
@@ -139,6 +142,8 @@ public class MainActivity extends AppCompatActivity {
     private final Set<String> expandedScripts = new LinkedHashSet<>();
     private final Set<String> selectedScriptIds = new LinkedHashSet<>();
     private final Set<String> selectedHookIds = new LinkedHashSet<>();
+    private final Map<String, MaterialCheckBox> scriptSelectionBoxes = new LinkedHashMap<>();
+    private final Map<String, MaterialCheckBox> hookSelectionBoxes = new LinkedHashMap<>();
     private boolean scriptSelecting;
     private boolean hookSelecting;
 
@@ -274,6 +279,19 @@ public class MainActivity extends AppCompatActivity {
         fabParams.bottomMargin = dp(96);
         pages.addView(serviceFab, fabParams);
 
+        logsFab = new FloatingActionButton(this);
+        logsFab.setImageResource(R.drawable.ic_logs);
+        logsFab.setContentDescription(getString(R.string.logs_open));
+        logsFab.setTooltipText(getString(R.string.logs_open));
+        logsFab.setVisibility(View.GONE);
+        logsFab.setOnClickListener(v -> startActivity(LogActivity.intent(this)));
+        final FrameLayout.LayoutParams logsFabParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.END);
+        logsFabParams.setMarginEnd(dp(20));
+        logsFabParams.bottomMargin = dp(96);
+        pages.addView(logsFab, logsFabParams);
+
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         root = layout;
@@ -314,9 +332,12 @@ public class MainActivity extends AppCompatActivity {
             if (fabParams.bottomMargin != fabBottom) {
                 fabParams.bottomMargin = fabBottom;
                 serviceFab.setLayoutParams(fabParams);
+                logsFabParams.bottomMargin = fabBottom;
+                logsFab.setLayoutParams(logsFabParams);
             }
             for (LinearLayout content : pageContents) {
-                int padding = navTopInset + dp(content == statusContent ? 80 : 16);
+                int padding = navTopInset + dp(content == statusContent
+                        || content == aboutContent ? 80 : 16);
                 if (content.getPaddingBottom() != padding) {
                     content.setPaddingRelative(dp(20), dp(4), dp(20), padding);
                 }
@@ -581,6 +602,9 @@ public class MainActivity extends AppCompatActivity {
     private void selectPage(int page) {
         selectedPage = page;
         serviceFab.setVisibility(page == R.id.page_service ? View.VISIBLE : View.GONE);
+        if (logsFab != null) {
+            logsFab.setVisibility(page == R.id.page_about ? View.VISIBLE : View.GONE);
+        }
         if (importButton != null) {
             boolean importing = page == R.id.page_scripts || page == R.id.page_hooks;
             importButton.setVisibility(importing && !scriptSelecting && !hookSelecting
@@ -1564,6 +1588,11 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 scriptsSignature = signature;
+                if (scriptSelecting && scriptsContent.getChildCount() > 0
+                        && ValueAnimator.areAnimatorsEnabled()) {
+                    TransitionManager.beginDelayedTransition(scriptsContent,
+                            new ChangeBounds().setDuration(220L));
+                }
                 buildScriptsPage(scripts);
             });
         });
@@ -1582,6 +1611,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void buildScriptsPage(List<SavedScript> scripts) {
+        scriptSelectionBoxes.clear();
         scriptsContent.removeAllViews();
         scriptsContent.addView(body(getString(R.string.scripts_intro)));
         if (scripts.isEmpty()) {
@@ -1598,14 +1628,15 @@ public class MainActivity extends AppCompatActivity {
                     ? selectionRow(script.name, script.packageName
                             + (TextUtils.isEmpty(script.effect) ? "" : "\n" + script.effect),
                             selectedScriptIds.contains(script.id),
-                            () -> toggleScriptSelection(script.id))
+                            () -> toggleScriptSelection(script.id),
+                            scriptSelectionBoxes, script.id)
                     : scriptEntry(script);
         }
         addEntries(scriptsContent, entries);
     }
 
     private ListItemLayout selectionRow(String label, String supporting, boolean checked,
-            Runnable toggle) {
+            Runnable toggle, Map<String, MaterialCheckBox> boxes, String id) {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.HORIZONTAL);
         content.setGravity(Gravity.CENTER_VERTICAL);
@@ -1626,6 +1657,7 @@ public class MainActivity extends AppCompatActivity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         textParams.setMarginStart(dp(8));
         content.addView(text, textParams);
+        if (boxes != null && id != null) boxes.put(id, box);
         return listEntry(content, toggle);
     }
 
@@ -1825,12 +1857,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void toggleScriptSelection(String id) {
-        if (selectedScriptIds.contains(id)) selectedScriptIds.remove(id);
-        else selectedScriptIds.add(id);
+        boolean selected = !selectedScriptIds.contains(id);
+        if (selected) selectedScriptIds.add(id);
+        else selectedScriptIds.remove(id);
+        animateSelectionToggle(scriptSelectionBoxes.get(id), selected);
         if (selectedScriptIds.isEmpty()) {
             exitSelection();
-        } else {
-            renderScripts();
         }
     }
 
@@ -1844,12 +1876,42 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void toggleHookSelection(String id) {
-        if (selectedHookIds.contains(id)) selectedHookIds.remove(id);
-        else selectedHookIds.add(id);
+        boolean selected = !selectedHookIds.contains(id);
+        if (selected) selectedHookIds.add(id);
+        else selectedHookIds.remove(id);
+        animateSelectionToggle(hookSelectionBoxes.get(id), selected);
         if (selectedHookIds.isEmpty()) {
             exitSelection();
-        } else {
-            renderHooks();
+        }
+    }
+
+    /**
+     * Selection feedback is a short property animation on the row that was
+     * tapped, not a background reload followed by rebuilding the whole page.
+     * Rapid taps cancel and restart only this row's animator, so every tap is
+     * acknowledged immediately and no list jump can swallow the next one.
+     */
+    private void animateSelectionToggle(MaterialCheckBox box, boolean checked) {
+        if (box == null) return;
+        box.animate().cancel();
+        box.setChecked(checked);
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            box.setScaleX(1f);
+            box.setScaleY(1f);
+            box.setAlpha(1f);
+            return;
+        }
+        box.setScaleX(0.82f);
+        box.setScaleY(0.82f);
+        box.setAlpha(0.72f);
+        box.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260L)
+                .setInterpolator(new OvershootInterpolator(1.6f)).start();
+        View row = box.getParent() instanceof View ? (View) box.getParent() : null;
+        if (row != null) {
+            row.animate().cancel();
+            row.setAlpha(0.86f);
+            row.animate().alpha(1f).setDuration(200L)
+                    .setInterpolator(new DecelerateInterpolator()).start();
         }
     }
 
@@ -1859,6 +1921,8 @@ public class MainActivity extends AppCompatActivity {
         hookSelecting = false;
         selectedScriptIds.clear();
         selectedHookIds.clear();
+        scriptSelectionBoxes.clear();
+        hookSelectionBoxes.clear();
         updateSelectionChrome();
         if (selectedPage == R.id.page_scripts) renderScripts();
         else if (selectedPage == R.id.page_hooks) renderHooks();
@@ -2126,6 +2190,11 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 hooksSignature = model.signature;
+                if (hookSelecting && hooksContent.getChildCount() > 0
+                        && ValueAnimator.areAnimatorsEnabled()) {
+                    TransitionManager.beginDelayedTransition(hooksContent,
+                            new ChangeBounds().setDuration(220L));
+                }
                 buildHooksPage(model);
             });
         });
@@ -2173,6 +2242,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void buildHooksPage(HooksPageModel model) {
+        hookSelectionBoxes.clear();
         hooksContent.removeAllViews();
         hooksContent.addView(body(getString(R.string.hooks_intro)));
 
@@ -2202,7 +2272,8 @@ public class MainActivity extends AppCompatActivity {
                             ? statusLine(hook) : hook.effect;
                     rows[i] = selectionRow(hook.target(), supporting,
                             selectedHookIds.contains(hook.id),
-                            () -> toggleHookSelection(hook.id));
+                            () -> toggleHookSelection(hook.id),
+                            hookSelectionBoxes, hook.id);
                 }
                 addEntries(hooksContent, rows);
             }
@@ -2283,60 +2354,142 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private View hookBlock(SavedHook hook) {
-        LinearLayout block = new LinearLayout(this);
-        block.setOrientation(LinearLayout.VERTICAL);
+        MaterialCardView card = new MaterialCardView(this);
+        card.setCardElevation(dp(1));
+        card.setCardBackgroundColor(color(
+                com.google.android.material.R.attr.colorSurfaceContainerLow));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(16);
-        block.setLayoutParams(lp);
+        lp.topMargin = dp(12);
+        card.setLayoutParams(lp);
 
-        // Keep the layer visible. Native hooks do not necessarily have source
-        // text, so the page shows their binary target/details instead of opening
-        // an empty "source" dialog.
-        String layer = SavedHook.LAYER_NATIVE.equals(hook.layer)
-                ? getString(R.string.hook_layer_native)
-                : hook.layer.toUpperCase(java.util.Locale.ROOT);
-        block.addView(caption(layer + "  ·  "
-                + hook.body.toUpperCase(java.util.Locale.ROOT)));
-        block.addView(emphasizedText(hook.target()));
-        block.addView(listSupportingText(statusLine(hook)));
-        if (hook.effect != null && !hook.effect.isEmpty()) {
-            block.addView(body(hook.effect));
-        }
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        block.setPadding(pad, dp(14), pad, dp(14));
+        card.addView(block, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout actions = row();
-        actions.addView(toggle(hook.enabled,
-                checked -> setHookEnabled(hook, checked)));
-        if (SavedHook.BODY_LUA.equals(hook.body)) {
-            actions.addView(tonalButton(getString(R.string.action_source),
-                    v -> showHookSource(hook)));
-        } else if (SavedHook.LAYER_NATIVE.equals(hook.layer)) {
-            actions.addView(tonalButton(getString(R.string.action_native_details),
-                    v -> showNativeHookDetails(hook)));
+        // Row 1: description + master switch, aligned as the primary identity
+        // and the one control that changes whether the hook is armed at all.
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.TOP);
+        LinearLayout labels = new LinearLayout(this);
+        labels.setOrientation(LinearLayout.VERTICAL);
+        TextView description = title(!TextUtils.isEmpty(hook.effect) ? hook.effect : hook.target());
+        description.setTextAppearance(com.google.android.material.R.style
+                .TextAppearance_Material3_TitleMedium_Emphasized);
+        description.setTextColor(color(com.google.android.material.R.attr.colorOnSurface));
+        labels.addView(description);
+        TextView status = listSupportingText(statusLine(hook));
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        statusParams.topMargin = dp(2);
+        labels.addView(status, statusParams);
+        top.addView(labels, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        View enabledSwitch = toggle(hook.enabled, checked -> setHookEnabled(hook, checked));
+        LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        switchParams.setMarginStart(dp(10));
+        top.addView(enabledSwitch, switchParams);
+        block.addView(top);
+
+        // Row 2: hook type pill + the monospaced method text.
+        LinearLayout targetRow = new LinearLayout(this);
+        targetRow.setOrientation(LinearLayout.HORIZONTAL);
+        targetRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams targetRowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        targetRowParams.topMargin = dp(10);
+        block.addView(targetRow, targetRowParams);
+        targetRow.addView(hookTypeBadge(hook));
+        TextView method = new TextView(this);
+        method.setText(hook.target());
+        method.setTextAppearance(com.google.android.material.R.style
+                .TextAppearance_Material3_BodyMedium);
+        method.setTypeface(Typeface.MONOSPACE);
+        method.setTextColor(color(com.google.android.material.R.attr.colorOnSurface));
+        LinearLayout.LayoutParams methodParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        methodParams.setMarginStart(dp(10));
+        targetRow.addView(method, methodParams);
+
+        // Row 3: source pinned left, delete pinned right. The weighted spacer
+        // keeps that split under both short and long languages.
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actionsParams.topMargin = dp(12);
+        block.addView(actions, actionsParams);
+        int sourceIcon = SavedHook.BODY_COUNTER.equals(hook.body)
+                ? R.drawable.ic_logs : R.drawable.ic_script;
+        MaterialButton source = tonalButton(getString(R.string.action_source),
+                v -> showHookSource(hook));
+        source.setIconResource(sourceIcon);
+        actions.addView(source);
+        actions.addView(new View(this), new LinearLayout.LayoutParams(0, dp(1), 1f));
+        MaterialButton delete = outlinedButton(getString(R.string.action_delete),
+                v -> confirmDeleteHook(hook));
+        delete.setIconResource(R.drawable.ic_delete);
+        int error = color(androidx.appcompat.R.attr.colorError);
+        delete.setTextColor(error);
+        delete.setIconTint(ColorStateList.valueOf(error));
+        if (delete.getLayoutParams() instanceof LinearLayout.LayoutParams deleteParams) {
+            deleteParams.rightMargin = 0;
+            deleteParams.setMarginEnd(0);
         }
-        actions.addView(outlinedButton(getString(R.string.action_delete),
-                v -> confirmDeleteHook(hook)));
-        block.addView(actions);
-        block.setOnLongClickListener(v -> {
+        actions.addView(delete);
+
+        card.setOnLongClickListener(v -> {
             beginHookSelection(hook);
             return true;
         });
-        return block;
+        return card;
     }
 
-    private void showNativeHookDetails(SavedHook hook) {
-        String details = hook.spec == null || hook.spec.isEmpty()
-                ? getString(R.string.native_hook_no_source)
-                : hook.spec;
-        TextView content = monoBlock(details);
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(hook.target())
-                .setMessage(getString(R.string.native_hook_details_intro))
-                .setView(scroll)
-                .setPositiveButton(R.string.action_close, null)
-                .show();
+    private String hookTypeLabel(SavedHook hook) {
+        if (SavedHook.BODY_COUNTER.equals(hook.body)) return getString(R.string.hook_type_counter);
+        if (SavedHook.BODY_LUA.equals(hook.body)) return getString(R.string.hook_type_lua);
+        if (SavedHook.BODY_NATIVE.equals(hook.body)
+                || SavedHook.LAYER_NATIVE.equals(hook.layer)) {
+            return getString(R.string.hook_type_native);
+        }
+        return getString(R.string.hook_type_rule);
+    }
+
+    private TextView hookTypeBadge(SavedHook hook) {
+        int background;
+        int foreground;
+        if (SavedHook.BODY_COUNTER.equals(hook.body)) {
+            background = com.google.android.material.R.attr.colorPrimaryContainer;
+            foreground = com.google.android.material.R.attr.colorOnPrimaryContainer;
+        } else if (SavedHook.BODY_LUA.equals(hook.body)) {
+            background = com.google.android.material.R.attr.colorSecondaryContainer;
+            foreground = com.google.android.material.R.attr.colorOnSecondaryContainer;
+        } else if (SavedHook.BODY_NATIVE.equals(hook.body)
+                || SavedHook.LAYER_NATIVE.equals(hook.layer)) {
+            background = com.google.android.material.R.attr.colorTertiaryContainer;
+            foreground = com.google.android.material.R.attr.colorOnTertiaryContainer;
+        } else {
+            background = com.google.android.material.R.attr.colorSurfaceContainerHighest;
+            foreground = com.google.android.material.R.attr.colorOnSurfaceVariant;
+        }
+        TextView badge = new TextView(this);
+        badge.setText(hookTypeLabel(hook));
+        badge.setTextAppearance(com.google.android.material.R.style
+                .TextAppearance_Material3_LabelMedium);
+        badge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        badge.setTextColor(color(foreground));
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(color(background));
+        pill.setCornerRadius(dp(100));
+        badge.setBackground(pill);
+        badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return badge;
     }
 
     private String statusLine(SavedHook hook) {
@@ -2476,20 +2629,59 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showHookSource(SavedHook hook) {
-        TextView content = text(hook.source);
-        content.setTypeface(Typeface.MONOSPACE);
-        content.setTextSize(12);
-        content.setTextIsSelectable(true);
-        int pad = dp(20);
-        content.setPadding(pad, pad, pad, pad);
+        String stored;
+        int intro = 0;
+        if (SavedHook.BODY_LUA.equals(hook.body)) {
+            stored = hook.source;
+        } else if (SavedHook.BODY_COUNTER.equals(hook.body)) {
+            stored = prettyJson(hook.spec);
+            intro = R.string.hook_source_counter;
+        } else if (SavedHook.BODY_NATIVE.equals(hook.body)
+                || SavedHook.LAYER_NATIVE.equals(hook.layer)) {
+            stored = hook.spec == null || hook.spec.isEmpty() ? hook.source : hook.spec;
+            intro = R.string.hook_source_native;
+        } else {
+            stored = prettyJson(hook.spec);
+            intro = R.string.hook_source_rule;
+        }
+        if (TextUtils.isEmpty(stored)) stored = hook.source;
+        if (TextUtils.isEmpty(stored)) stored = getString(R.string.native_hook_no_source);
+
+        TextView content = monoBlock(stored);
+        content.setTextColor(color(com.google.android.material.R.attr.colorOnSurface));
+        content.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        if (intro != 0) {
+            TextView note = body(getString(intro));
+            LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            noteParams.setMargins(dp(20), dp(8), dp(20), 0);
+            note.setLayoutParams(noteParams);
+            container.addView(note);
+        }
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
+        LinearLayout.LayoutParams contentParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        contentParams.setMargins(dp(16), dp(8), dp(16), dp(16));
+        scroll.addView(content, contentParams);
+        container.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         new MaterialAlertDialogBuilder(this)
                 .setTitle(hook.target())
-                .setView(scroll)
+                .setView(container)
                 .setPositiveButton(R.string.action_close, null)
                 .show();
+    }
+
+    private static String prettyJson(String raw) {
+        if (raw == null) return "";
+        try {
+            return new JSONObject(raw).toString(2);
+        } catch (Throwable ignored) {
+            return raw;
+        }
     }
 
     private String appLabel(String pkg) {

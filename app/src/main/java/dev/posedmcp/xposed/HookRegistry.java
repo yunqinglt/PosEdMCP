@@ -197,6 +197,10 @@ public final class HookRegistry {
         /** Why a caller-supplied body failed on this call, if it did. */
         String bodyError;
         boolean altered;
+        boolean counter;
+        long ordinal;
+        long durationUs;
+        long startedNanos;
     }
 
     private static final class Entry {
@@ -224,6 +228,9 @@ public final class HookRegistry {
         /** Why the caller-supplied body last failed, or null while it is healthy. */
         volatile String bodyError;
         volatile HookApi.Unhook unhook;
+        boolean counter;
+        /** Completed calls seen by this entry in this process, including ones aged out of the ring. */
+        final AtomicLong total = new AtomicLong();
 
         Entry(String className, String methodName, int maxRecords, Rule rule, Body body,
                 String label, Executable target) {
@@ -259,6 +266,29 @@ public final class HookRegistry {
         Rule rule = parseRule(spec);
         Entry entry = new Entry(className, methodName, cap(maxRecords), rule, null, null,
                 resolveTarget(className, methodName, paramTypes, appClassLoader));
+        return arm(entry, paramTypes, appClassLoader);
+    }
+
+    /**
+     * Installs a read-only Counter hook. There is deliberately no rule or body:
+     * arguments, return values and fields are never rewritten and the original
+     * method always runs. The ordinary record path captures the trigger time,
+     * arguments, result and exception; counter entries additionally carry a
+     * monotonic ordinal and measured duration in every record.
+     */
+    public static JSONObject installCounter(String className, String methodName, String paramTypes,
+            int maxRecords, ClassLoader appClassLoader) throws Exception {
+        if (className == null || className.isEmpty()) {
+            throw new IllegalArgumentException("class is required");
+        }
+        if (methodName == null || methodName.isEmpty()) {
+            throw new IllegalArgumentException("method is required");
+        }
+        Rule rule = new Rule();
+        rule.observe = true;
+        Entry entry = new Entry(className, methodName, cap(maxRecords), rule, null, "counter",
+                resolveTarget(className, methodName, paramTypes, appClassLoader));
+        entry.counter = true;
         return arm(entry, paramTypes, appClassLoader);
     }
 
@@ -365,6 +395,9 @@ public final class HookRegistry {
             out.put("class", className);
             out.put("method", methodName);
             out.put("effect", entry.effect());
+            if (entry.counter) {
+                out.put("kind", "counter");
+            }
             if (entry.body == null && entry.rule.changesAnything()) {
                 out.put("note", "This hook changes behaviour, not just records it.");
             }
@@ -587,6 +620,8 @@ public final class HookRegistry {
             record.args[i] = describe(args[i]);
         }
         record.altered = entry.body == null && entry.rule.changesAnything();
+        record.counter = entry.counter;
+        record.startedNanos = System.nanoTime();
         return record;
     }
 
@@ -626,6 +661,9 @@ public final class HookRegistry {
         // Assigned here rather than only when the record is published, so that a
         // copy of it arriving from either path can be recognised as the same one.
         record.seq = NEXT_SEQ.incrementAndGet();
+        record.durationUs = Math.max(0L,
+                (System.nanoTime() - record.startedNanos) / 1_000L);
+        record.ordinal = entry.total.incrementAndGet();
         synchronized (entry.records) {
             entry.records.addLast(record);
             while (entry.records.size() > entry.maxRecords) {
@@ -679,6 +717,8 @@ public final class HookRegistry {
             JSONObject summary = new JSONObject();
             summary.put("target", entry.key());
             summary.put("effect", entry.effect());
+            summary.put("kind", entry.counter ? "counter" : "hook");
+            summary.put("totalRecords", entry.total.get());
             if (entry.bodyError != null) {
                 // A hook that is installed but failing looks exactly like one
                 // that never matches, unless this is said out loud.
@@ -1029,6 +1069,9 @@ public final class HookRegistry {
             } else {
                 o.put("result", record.result);
             }
+            o.put("kind", record.counter ? "counter" : "hook");
+            o.put("durationUs", record.durationUs);
+            o.put("ordinal", record.ordinal);
             if (record.bodyError != null) {
                 o.put("bodyError", record.bodyError);
             }

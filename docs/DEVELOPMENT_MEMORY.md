@@ -1,6 +1,48 @@
 # PosEdMCP 开发记忆
 
-更新：2026-12-31。用户长期使用反馈，后续开发需延续。
+更新：2027-01-01。用户长期使用反馈，后续开发需延续。
+
+## 2027-01-01：钩子卡片、选择动画、日志页与只读 Counter
+
+- 用户要求钩子条目从上到下重构为“描述 + 总开关 / 钩子类型 + 方法 Text / 源码固定在左、
+  删除固定在右”，采用 Material 3 Expressive。`hookBlock` 改为嵌套 `MaterialCardView`：
+  描述用 TitleMedium Emphasized、状态随其下、右侧 MaterialSwitch；第二行是
+  Rule/Lua/Counter/Native 色调胶囊与方法等宽文本；底部 tonal “源码”和 outlined 错误色
+  “删除”用权重间隔分居两端。源码/规则 JSON、Counter 定义和原生详情都从该按钮查看。
+- 脚本和钩子选择模式点选不再调用 `renderScripts`/`renderHooks` 重建整页（每次重读存储、
+  异步回填并重置滚动位置）。当前页面的 `MaterialCheckBox` 以 id 注册到进程内映射，
+  点选只切换集合并在主线程更新该勾选框的缩放/透明度和行透明度，260 ms 越界回弹；
+  关闭动画时立即到位。快速连点只重启动画。进入选择模式的首次布局仍异步加载，
+  重排时用 ChangeBounds 过渡；退出选择即可恢复新布局。实测旧选择模式和多次点选正常。
+- 关于页新增圆形 Icon FAB（日志图标，contentDescription “打开日志”），仅关于页显示。
+  新增 `LogActivity`，清单注册非导出。编辑栏含返回、标题、“清除所有日志”（确认后删）
+  与筛选图标；正文含 TextInput 搜索、MaterialDatePicker 日期按钮与“清除日期”、
+  数量摘要、RecyclerView 日志卡片与完整详情对话框。筛选为全部/仅计数器/仅其他钩子/
+  仅错误；搜索匹配目标、来源、线程、参数、返回/异常；日期用本地时区自然日。
+- `HookRecordStore` 改为进程内共享 `of(ctx)`，供桥接写入与日志页读取；增加有界 `all()`、
+  `changeVersion()` 与 `clear()`。清理用 generation 阻止 clear 前排队的旧写入复活文件；
+  Activity 每 700 ms 只在版本变化时刷新。旧普通观察钩子记录也进入同一页面。
+- **实际命名以用户更正为准：Counter / 计数器，不是 Timer。**新增 `SavedHook.BODY_COUNTER
+  = "counter"`、`HookRegistry.installCounter`（无可写规则/body，Rule 仅 observe），
+  `hook_counter` MCP 工具与桥接 op，AppHost/SystemHooks 注册，HookLibraryLoader 和旧进程
+  兼容 HookDeploy 都走专门计数安装。保存/分享/导入都接受 counter 类型；没有任何可改写
+  的 return/set 参数。每条成功调用新增通用 `durationUs`、`ordinal` 与 `kind`；
+  Counter 记录 `kind=counter`，序号按进程内该 hook 单调递增，`summary.totalRecords`
+  是不受 200 条内存环形上限影响的累计次数；行为始终不改写。
+- 主机回归新增只读 Counter：5 次调用不改变 before/after 的值，返回记录 kind、参数、
+  返回值、时间、耗时、ordinal 1..5，环形只留 2 条但 totalRecords=5；整套 hooks 通过。
+- Android17 真机实测 RikkaHub 临时 Counter 挂 `java.util.UUID#randomUUID`：MCP
+  `hook_counter` 1 个进程 hooked，3 次 `invoke_method` 得到记录 #1..#3（返回值和耗时
+  不同，totalRecords=3，不改行为）；日志页搜 `UUID` 显示 3 条“计数器”卡片，详情含
+  时间/进程/线程/序号/耗时/参数/返回值/原始记录；About FAB、筛选仅计数器空态、搜索、
+  日期选择与清除日期、源码弹窗、钩子/脚本选择点选均真机验证。测试后已用 `hook_clear`
+  删除临时 Counter 定义（目标进程已停止，无 live hook），并从持久日志中只剔除这 3 条
+  测试记录，未清用户历史；最终无残留临时钩子。
+- Android16 / SDK36 / x86_64 模拟器（distribution=true 测试构建）：写入 4 条隔离夹具日志，
+  页面按新到旧同时显示 Hook、Error、Counter；点击清除所有出现二次确认，确认后显示
+  `Showing 0 of 0 records` / “No logs yet”，私有目录 `hook-records.jsonl` 为 0 字节。
+  最终主机 lint `0 errors, 79 warnings`，runtime 276、transport 19、collector 5、
+  hooks（含新 Counter）全通过；Debug 与 distribution 构建均通过。
 
 ## 2026-12-31：lua_exec / lua_clean_exec 指定目标进程
 

@@ -50,10 +50,16 @@ public final class HookRecordStore {
     private static final int CAPACITY = 1000;
     private static final long MAX_FILE_BYTES = 256L * 1024L;
 
+    private static volatile HookRecordStore instance;
+
     private final File file;
     private final Deque<JSONObject> records = new ArrayDeque<>();
     /** Guards {@link #records} only - never the disk, which has its own thread. */
     private final Object lock = new Object();
+    /** Bumped by clear so writes already queued before it cannot repopulate the file. */
+    private volatile long generation;
+    /** Monotonic change marker for an on-screen log viewer, updated in memory under lock. */
+    private long version;
 
     /**
      * Writes on a thread of its own, which is allowed to die once it is idle.
@@ -77,6 +83,21 @@ public final class HookRecordStore {
         load();
     }
 
+    /** The process-wide store shared with the bridge fan-in and the Logs activity. */
+    public static HookRecordStore of(Context ctx) {
+        HookRecordStore local = instance;
+        if (local != null) return local;
+        Context app = ctx.getApplicationContext();
+        synchronized (HookRecordStore.class) {
+            local = instance;
+            if (local == null) {
+                local = new HookRecordStore(app == null ? ctx : app);
+                instance = local;
+            }
+            return local;
+        }
+    }
+
     /**
      * Files one record.
      *
@@ -93,17 +114,50 @@ public final class HookRecordStore {
         } catch (Throwable t) {
             return;
         }
+        long writeGeneration;
         synchronized (lock) {
             records.addLast(record);
             while (records.size() > CAPACITY) {
                 records.removeFirst();
             }
+            writeGeneration = generation;
+            version++;
         }
         try {
-            writer.execute(() -> append(line));
+            writer.execute(() -> append(line, writeGeneration));
         } catch (Throwable ignored) {
             // A refused write loses one record; the ring still has it, and the
             // alternative is a hooked call that failed.
+        }
+    }
+
+    /** Number of in-memory additions/clear operations; lets the Logs page poll cheaply. */
+    public long changeVersion() {
+        synchronized (lock) {
+            return version;
+        }
+    }
+
+    /** Removes all records from the ring and clears the persistent file as one ordered write. */
+    public void clear() {
+        synchronized (lock) {
+            records.clear();
+            final long clearGeneration = ++generation;
+            version++;
+            try {
+                // Enqueued while holding the lock: an add after this point is
+                // necessarily queued behind the truncation, and an add before it
+                // carries the old generation and skips its stale append.
+                writer.execute(() -> {
+                    if (clearGeneration != generation) return;
+                    try (FileOutputStream out = new FileOutputStream(file, false)) {
+                        // Truncate.
+                    } catch (Throwable t) {
+                        Logx.w("could not clear the hook record log: " + t);
+                    }
+                });
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -131,6 +185,11 @@ public final class HookRecordStore {
             }
         }
         return out;
+    }
+
+    /** Every retained record, newest first. */
+    public List<JSONObject> all() {
+        return query(null, null, CAPACITY);
     }
 
     private static boolean matches(String source, Collection<String> prefixes) {
@@ -198,7 +257,8 @@ public final class HookRecordStore {
     }
 
     /** One record, on the writer thread. Never holds {@link #lock} across a write. */
-    private void append(String line) {
+    private void append(String line, long writeGeneration) {
+        if (writeGeneration != generation) return;
         try {
             if (file.length() > MAX_FILE_BYTES) {
                 rewrite();

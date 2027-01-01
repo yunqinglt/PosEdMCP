@@ -44,6 +44,12 @@ public final class SavedHook {
 
     /** The body is a Lua function, re-created by running {@link #source}. */
     public static final String BODY_LUA = "lua";
+    /**
+     * A read-only counter: records every call with its trigger time, arguments and result,
+     * and never changes behaviour. Kept separately from an observing rule so the
+     * UI can name it and users cannot accidentally give it rewriting options.
+     */
+    public static final String BODY_COUNTER = "counter";
     /** A native hook description, usually backed by a binary or address range. */
     public static final String BODY_NATIVE = "native";
 
@@ -57,7 +63,7 @@ public final class SavedHook {
     /** Comma-separated parameter types, or empty to hook every overload. */
     public String params = "";
 
-    /** {@link #BODY_RULE} or {@link #BODY_LUA}. */
+    /** {@link #BODY_RULE}, {@link #BODY_LUA} or {@link #BODY_COUNTER}. */
     public String body = BODY_RULE;
     /** The rule spec, as JSON text, for {@link #BODY_RULE}. */
     public String spec = "";
