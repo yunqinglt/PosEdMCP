@@ -137,6 +137,7 @@ public class MainActivity extends AppCompatActivity {
     private FrameLayout.LayoutParams editParams;
     private int selectedPage = R.id.page_service;
     private boolean lastServiceRunning;
+    private Runnable updateListener;
     private boolean auxiliaryExpanded;
     private final Set<String> expandedApps = new LinkedHashSet<>();
     private final Set<String> expandedScripts = new LinkedHashSet<>();
@@ -222,12 +223,12 @@ public class MainActivity extends AppCompatActivity {
         prefs = Prefs.of(this);
         prefs.ensureTokens();
         BridgeCredentials.publish(this, prefs.bridgeToken(), prefs.bridgePort());
-        UpdateChecker.start(this);
-        UpdateChecker.setListener(() -> {
+        updateListener = () -> {
             if (!isFinishing() && !isDestroyed() && selectedPage == R.id.page_about) {
                 renderAbout();
             }
-        });
+        };
+        UpdateChecker.setListener(updateListener);
 
         statusContent = column();
         scriptsContent = column();
@@ -576,6 +577,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        UpdateChecker.refresh(this);
         lastServiceRunning = isServiceRunning();
         renderStatus();
         renderScripts();
@@ -595,6 +597,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        UpdateChecker.clearListener(updateListener);
         pageIo.shutdownNow();
         super.onDestroy();
     }

@@ -15,6 +15,8 @@ and the pure geometry of the day/night circular reveal. The hook-store stubs
 under `tests/hook-stubs` exist only in the host harness and are not packaged.
 Explicit Lua process selection is covered by 44 assertions for exact peer keys,
 numeric PIDs, system peer, wrong-package and stale-target errors.
+Update cadence checks cover the one-minute same-process foreground refresh gap,
+six-hour successful interval and fifteen-minute retry after failure.
 The runtime suite additionally guards libxposed callback re-entry before and
 after, nested `ScopeConcealment` bypass restoration, and the ABI/SDK profile
 gate that prevents unvalidated experimental libc trampolines from loading.

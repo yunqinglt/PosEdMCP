@@ -2,6 +2,15 @@
 
 更新：2027-01-01。用户长期使用反馈，后续开发需延续。
 
+## 2027-01-01：Rootless 同步更新横幅刷新修复
+
+- 按双分支默认同步约定，将 master `4060378` 的更新检查修复移植到 Rootless：
+  移除持久化 `attempt_at` 的 6 小时跳过门槛；每进程一条调度链，失败 15 分钟重试、
+  成功 6 小时；`onResume` 在 60 秒内存防抖后强制刷新；成功检查后才回调主线程。
+- 保留 Rootless 的 edition 匹配和 `v<version>-rootless` / APK 文件名规则；同一时间
+  发普通版与 Rootless 不会串版。新增 `UpdateCadence` 与 `UpdateCadenceRegression`，
+  Rootless hooks 回归包含该测试。仅本地提交，不推进版本、不推送、不发布既有资产。
+
 ## 2027-01-01：v1.2.1-rootless 正式发布
 
 - 用户授权推送并发布 v1.2.1，按双分支约定同时发行两种包。本分支版本为
